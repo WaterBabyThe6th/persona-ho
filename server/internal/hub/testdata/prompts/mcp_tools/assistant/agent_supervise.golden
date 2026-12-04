@@ -1,6 +1,6 @@
 {
   "name": "agent_supervise",
-  "description": "主对话或方向主管可收编无进行中任务的 Agent。leader 需 done_when。改范围用 task_scope，移交用 agent_transfer。",
+  "description": "主对话或方向主管可收编无进行中任务的 Agent。改范围用 task_scope，移交用 agent_transfer。",
   "input_schema": {
     "type": "object",
     "required": [
@@ -19,12 +19,6 @@
       "title": {
         "type": "string",
         "description": "Chinese title under 20 chars. Defaults to Agent title."
-      },
-      "role": {
-        "type": "string",
-        "enum": [
-          "leader"
-        ]
       },
       "work_mode": {
         "type": "string",

@@ -157,6 +157,11 @@ type SessionHierarchy struct {
 	// MaskID and MaskName record the agent mask used to launch this session; encoded as top-level "mask_id" and "mask_name".
 	MaskID   AgentMaskID `json:"mask_id,omitempty"`
 	MaskName string      `json:"mask_name,omitempty"`
+	// Depth is the authoritative agent nesting depth (0 for root/assistant conversations, 1 for top-level coding Agents,
+	// d+1 for child Agents). Encoded as top-level "depth".
+	Depth int `json:"depth,omitempty"`
+	// ParentTodoID is the parent to-do ID when this session was delegated beneath another task. Encoded as top-level "parent_todo_id".
+	ParentTodoID string `json:"parent_todo_id,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -272,7 +277,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && h.MaskID == "" && h.MaskName == ""
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && h.MaskID == "" && h.MaskName == "" && h.Depth == 0 && h.ParentTodoID == ""
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -765,5 +770,44 @@ func (s *Session) SetMask(id, name string) {
 	}
 	h := s.hierarchy()
 	h.MaskID, h.MaskName = AgentMaskID(id), name
+	s.setHierarchy(h)
+}
+
+// Depth returns the agent's nesting depth (0 when unset or for root/assistant conversations).
+func (s *Session) Depth() int {
+	if s.Hierarchy == nil {
+		return 0
+	}
+	return s.Hierarchy.Depth
+}
+
+// SetDepth updates the agent's nesting depth using copy-on-write on SessionHierarchy.
+func (s *Session) SetDepth(depth int) {
+	if depth < 0 {
+		depth = 0
+	}
+	if s.Depth() == depth {
+		return
+	}
+	h := s.hierarchy()
+	h.Depth = depth
+	s.setHierarchy(h)
+}
+
+// ParentTodoID returns the parent to-do ID for a delegated child session, or "" when none.
+func (s *Session) ParentTodoID() string {
+	if s.Hierarchy == nil {
+		return ""
+	}
+	return s.Hierarchy.ParentTodoID
+}
+
+// SetParentTodoID updates the parent to-do ID using copy-on-write on SessionHierarchy.
+func (s *Session) SetParentTodoID(id string) {
+	if s.ParentTodoID() == id {
+		return
+	}
+	h := s.hierarchy()
+	h.ParentTodoID = id
 	s.setHierarchy(h)
 }

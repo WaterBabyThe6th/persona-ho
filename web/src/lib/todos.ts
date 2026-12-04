@@ -28,7 +28,7 @@ import { byTime } from "./times";
 import { serverWaitReason, stateName, waitName } from "./state-labels";
 import { usageLimitAgent } from "./usage-limit";
 
-export type TodoAgentSource = "manual" | "space" | "spawned" | "chat";
+export type TodoAgentSource = "manual" | "space" | "spawned" | "chat" | "leader" | "worker" | (string & {});
 
 export interface TodoAgent {
   machine_id: string;
@@ -42,6 +42,9 @@ export interface TodoAgent {
   start_error?: string;
   source?: TodoAgentSource;
   via?: string;
+  /** Optional Agent Mask worn by this linked Agent. */
+  mask_id?: string;
+  mask_name?: string;
 }
 
 export interface TodoSpace {

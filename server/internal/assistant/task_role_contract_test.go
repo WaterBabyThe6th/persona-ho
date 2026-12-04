@@ -87,31 +87,32 @@ func roleContractStartGeneral(t *testing.T, s *Service, self, role, model string
 	return body.Plan, todoNow(s, todoID)
 }
 
-// New general tasks must spell out their role. Rejection happens at the real MCP entry, before a stored plan, to-do,
-// or Agent start exists. The unknown-role case is a control for the rejection path already present on the base.
+// Role is now optional ("", "worker", "leader" are accepted for backward compatibility), while unknown role values
+// are still rejected before any durable plan, to-do, or Agent start exists.
 func TestTaskPlanRoleContractRejectsNewGeneralTasksWithoutDurableEffects(t *testing.T) {
-	for _, role := range []string{"", "boss"} {
-		name := "missing"
-		if role != "" {
-			name = "unknown"
+	t.Run("unknown", func(t *testing.T) {
+		s, f, st := roleContractStoredService(t)
+		res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask("boss"))
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "role") {
+			t.Fatalf("new general task with unknown role was accepted or refused for the wrong reason: %+v", res)
 		}
-		t.Run(name, func(t *testing.T) {
-			s, f, st := roleContractStoredService(t)
-			res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask(role))
-			if !res.IsError || !strings.Contains(res.Content[0].Text, "role") {
-				t.Fatalf("new general task with role %q was accepted or refused for the wrong reason: %+v", role, res)
-			}
-			if got := roleContractStoredPlanCount(st); got != 0 {
-				t.Fatalf("refused role %q stored %d plans", role, got)
-			}
-			if got := todoCount(s); got != 0 {
-				t.Fatalf("refused role %q created %d to-dos", role, got)
-			}
-			if got := len(f.started()); got != 0 {
-				t.Fatalf("refused role %q started %d Agents", role, got)
-			}
-		})
-	}
+		if got := roleContractStoredPlanCount(st); got != 0 {
+			t.Fatalf("refused role stored %d plans", got)
+		}
+		if got := todoCount(s); got != 0 {
+			t.Fatalf("refused role created %d to-dos", got)
+		}
+		if got := len(f.started()); got != 0 {
+			t.Fatalf("refused role started %d Agents", got)
+		}
+	})
+	t.Run("missing_accepted", func(t *testing.T) {
+		s, _, _ := roleContractStoredService(t)
+		res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask(""))
+		if res.IsError {
+			t.Fatalf("new general task omitting role was rejected: %+v", res)
+		}
+	})
 }
 
 // Explicit worker keeps ordinary dispatch; an ordinary eligible conversation may still dispatch an explicit leader.
@@ -148,8 +149,8 @@ func TestTaskPlanRoleContractExplicitDispatch(t *testing.T) {
 	}
 }
 
-// A task leader's restricted task_plan has the same explicit-role admission boundary, but its only valid role is
-// worker. Each case gets a fresh, valid leader so a rejected child cannot be confused with the leader's own to-do.
+// Agent-scoped task_plan accepts omitted, "worker", and legacy "leader" roles (always keeping Parent/Via),
+// while rejecting unknown role garbage.
 func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 	for _, role := range []string{"", "boss", "leader", "worker"} {
 		name := role
@@ -165,7 +166,7 @@ func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 			res := s.mcpCall(ctx, agent.MachineID, agent.SessionID, "task_plan", mustJSON(map[string]any{
 				"tasks": []any{roleContractLeaderTask(role)},
 			}), false)
-			if role != "worker" {
+			if role == "boss" {
 				if !res.IsError || !strings.Contains(res.Content[0].Text, "role") {
 					t.Fatalf("restricted task_plan with role %q was accepted or refused for the wrong reason: %+v", role, res)
 				}
@@ -182,10 +183,10 @@ func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 				return
 			}
 			if res.IsError {
-				t.Fatalf("restricted explicit worker was rejected: %+v", res)
+				t.Fatalf("agent task_plan with role %q was rejected: %+v", role, res)
 			}
 			var child Todo
-			waitFor(t, "the restricted explicit worker link", func() bool {
+			waitFor(t, "the delegated child link", func() bool {
 				children := todosOpenedBy(s, ref)
 				if len(children) == 1 && len(children[0].Agents) == 1 {
 					child = children[0]
@@ -195,14 +196,14 @@ func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 			})
 			if child.Agents[0].Source != sourceWorker || child.Agents[0].Via != leader.ID ||
 				child.Supervision == nil || child.Supervision.Supervisor != ref {
-				t.Fatalf("restricted explicit worker changed dispatch: %+v, supervision %+v", child.Agents, child.Supervision)
+				t.Fatalf("delegated child lost parent link: %+v, supervision %+v", child.Agents, child.Supervision)
 			}
 			plans, err := s.conversationPlans(ctx, ref)
 			if err != nil || len(plans) != 1 || len(plans[0].Tasks) != 1 {
-				t.Fatalf("restricted explicit worker plan: %+v, %v", plans, err)
+				t.Fatalf("delegated child plan: %+v, %v", plans, err)
 			}
-			if task := plans[0].Tasks[0]; task.Role != "worker" || task.Parent != leader.ID || task.TodoID != child.ID {
-				t.Fatalf("restricted explicit worker was not stored beneath its leader: %+v", task)
+			if task := plans[0].Tasks[0]; task.Role != role || task.Parent != leader.ID || task.TodoID != child.ID {
+				t.Fatalf("delegated child was not stored beneath its parent: %+v", task)
 			}
 		})
 	}
@@ -295,25 +296,22 @@ func TestTaskPlanRoleContractTierDefaultsUnchanged(t *testing.T) {
 	}
 }
 
-// Assert the schemas exposed to models directly, including the restricted leader tool under its runtime alias.
+// Assert active task_plan MCP schemas no longer require or expose the legacy role property.
 func TestTaskPlanRoleContractMCPSchemas(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		tool proto.Tool
-		enum []string
 	}{
-		{name: "general", tool: toolsNamed([]string{"task_plan"})[0], enum: []string{"worker", "leader"}},
-		{name: "leader", tool: leaderPlanTool(), enum: []string{"worker"}},
+		{name: "general", tool: toolsNamed([]string{"task_plan"})[0]},
+		{name: "leader", tool: leaderPlanTool()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var schema struct {
 				Properties struct {
 					Tasks struct {
 						Items struct {
-							Required   []string `json:"required"`
-							Properties map[string]struct {
-								Enum []string `json:"enum"`
-							} `json:"properties"`
+							Required   []string       `json:"required"`
+							Properties map[string]any `json:"properties"`
 						} `json:"items"`
 					} `json:"tasks"`
 				} `json:"properties"`
@@ -322,20 +320,11 @@ func TestTaskPlanRoleContractMCPSchemas(t *testing.T) {
 				t.Fatalf("invalid %s task_plan schema: %v", tt.name, err)
 			}
 			item := schema.Properties.Tasks.Items
-			if !slices.Contains(item.Required, "role") {
-				t.Errorf("%s task_plan task schema does not require role: required=%v", tt.name, item.Required)
+			if slices.Contains(item.Required, "role") {
+				t.Errorf("%s task_plan task schema still requires role: required=%v", tt.name, item.Required)
 			}
-			role, ok := item.Properties["role"]
-			if !ok {
-				t.Fatalf("%s task_plan task schema has no role property: %s", tt.name, tt.tool.InputSchema)
-			}
-			if len(role.Enum) != len(tt.enum) {
-				t.Fatalf("%s task_plan role enum = %v, want %v", tt.name, role.Enum, tt.enum)
-			}
-			for _, value := range tt.enum {
-				if !slices.Contains(role.Enum, value) {
-					t.Errorf("%s task_plan role enum %v does not contain %q", tt.name, role.Enum, value)
-				}
+			if _, ok := item.Properties["role"]; ok {
+				t.Errorf("%s task_plan task schema still exposes role property: %s", tt.name, tt.tool.InputSchema)
 			}
 		})
 	}

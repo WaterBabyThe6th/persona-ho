@@ -48,6 +48,11 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !ok || parent.Assistant || parent.Cwd == "" || parent.Launcher == "" {
 		return "", errors.New("Persona cannot verify this Agent's directory and launcher; ask your supervisor, nothing was started")
 	}
+	callerLin := s.agentLineageForSession(machine, session)
+	childDepth := callerLin.Depth + 1
+	if maxD := s.maxAgentDepth(); childDepth > maxD {
+		return "", fmt.Errorf("task_spawn: agent nesting depth %d exceeds max_depth (%d); complete the work directly or report up to your supervisor", childDepth, maxD)
+	}
 	// Unknown permission is read-only, never the owner's writable default. Codex does not expose PermissionMode, so
 	// the persisted assignment supplies it when this is that assignment's original Agent.
 	mode := parent.PermissionMode
@@ -120,7 +125,8 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
 		Launcher: childLauncher, Model: childModel, Effort: childEffort, Mask: mask.ID,
 		Permission: childMode, Readonly: childReadonly, preservePermission: true,
-		LauncherDefaultModel: childLauncherDefault}
+		LauncherDefaultModel: childLauncherDefault,
+		spawnParentMachine:   machine, spawnParentSession: session}
 	// A caller disconnecting must not abandon a start before its ownership is recorded.
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
@@ -157,8 +163,18 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !ok {
 		return "", fmt.Errorf("child %s/%s was linked, but the task closed or lost its supervisor; tell your supervisor", mid, sid)
 	}
-	out, _ := json.Marshal(map[string]string{"machine_id": mid, "session_id": sid, "todo_id": t.ID,
-		"supervisor": t.Supervision.Supervisor, "parent": machine + "/" + session})
+	childLin := s.agentLineageForSession(mid, sid)
+	out, _ := json.Marshal(map[string]any{
+		"machine_id":        mid,
+		"session_id":        sid,
+		"todo_id":           t.ID,
+		"supervisor":        t.Supervision.Supervisor,
+		"parent":            machine + "/" + session,
+		"depth":             childLin.Depth,
+		"parent_machine_id": machine,
+		"parent_session_id": session,
+		"parent_todo_id":    t.ID,
+	})
 	return string(out), nil
 }
 

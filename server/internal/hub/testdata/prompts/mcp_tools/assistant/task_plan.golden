@@ -25,7 +25,6 @@
           "required": [
             "title",
             "prompt",
-            "role",
             "readonly",
             "user_requested",
             "why"
@@ -243,14 +242,6 @@
                 "bypassPermissions"
               ],
               "description": "empty: default"
-            },
-            "role": {
-              "type": "string",
-              "enum": [
-                "worker",
-                "leader"
-              ],
-              "description": "leader starts/reviews workers"
             },
             "ultracode": {
               "type": "boolean",

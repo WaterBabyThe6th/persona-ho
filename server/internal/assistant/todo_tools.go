@@ -553,7 +553,11 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 			return todoNotAllowed(outcome, err)
 		}
 		leader = s.isLeader(ctx, self)
-		piece = !leader && row.PartOf != "" && self != "" && s.workerRefusal(ctx, machine, self) == nil
+		isTaskAgent := false
+		if self != "" && !s.supervises(ctx, self) {
+			_, isTaskAgent = s.taskOf(ctx, s.canonical(machine), self)
+		}
+		piece = !leader && row.PartOf != "" && self != "" && !isTaskAgent
 		if leader || piece {
 			row.Origin, row.Quiet = self, s.quietTask(ctx, self)
 		}

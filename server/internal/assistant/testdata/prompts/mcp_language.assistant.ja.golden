@@ -1095,7 +1095,7 @@
   },
   {
     "name": "agent_supervise",
-    "description": "メイン会話か担当分野のリーダーは、進行中のタスクがない Agent を監督できます。leader には done_when が必要です。変更には task_scope、移管には agent_transfer を使います。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "メイン会話か担当分野のリーダーは、進行中のタスクがない Agent を監督できます。変更には task_scope、移管には agent_transfer を使います。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1114,12 +1114,6 @@
         "title": {
           "type": "string",
           "description": "短いタスク名（日本語、20文字未満）。空の場合は Agent のタイトルを使います"
-        },
-        "role": {
-          "type": "string",
-          "enum": [
-            "leader"
-          ]
         },
         "work_mode": {
           "type": "string",
@@ -2959,7 +2953,6 @@
             "required": [
               "title",
               "prompt",
-              "role",
               "readonly",
               "user_requested",
               "why"
@@ -3177,14 +3170,6 @@
                   "bypassPermissions"
                 ],
                 "description": "empty: default"
-              },
-              "role": {
-                "type": "string",
-                "enum": [
-                  "worker",
-                  "leader"
-                ],
-                "description": "leader starts/reviews workers"
               },
               "ultracode": {
                 "type": "boolean",

@@ -289,7 +289,7 @@
   "grouping_folder": "按目录",
   "grouping_direction": "按常驻方向",
   "grouping_request": "按要求",
-  "direction_unlisted_other": "另有 {count} 项未完成待办未归入常驻分组（例如主管 Agent 下属的子任务）。切换为按状态分组即可查看全部待办。",
+  "direction_unlisted_other": "另有 {count} 项未完成待办未归入常驻分组（例如父 Agent 下属的子任务）。切换为按状态分组即可查看全部待办。",
   "section_awaiting_review": "已交付 · 待看",
   "section_pr": "待合入",
   "section_other": "其余未完成",

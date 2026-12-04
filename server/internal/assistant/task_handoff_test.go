@@ -126,16 +126,17 @@ func TestTaskHandoffCodexProductionEntrypoints(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			s, f, h := taskHandoffTestFixture(t, "codex")
 			prompt := taskHandoffTestStart(t, s, f, tool)
-			// The MCP names and repository guidance are not Codex's, nor a bare personad on its PATH, nor a leader's
-			// task_plan / task_review for an Agent that does not lead its task.
-			for _, unsupported := range []string{"use `task_spawn`", "todo_repositories_get", "todo_repository_links_add", "personad tool",
-				"`tool task_plan`", "`tool task_review`"} {
+			// The MCP names and repository guidance are not Codex's, nor a bare personad on its PATH.
+			for _, unsupported := range []string{"use `task_spawn`", "todo_repositories_get", "todo_repository_links_add", "personad tool"} {
 				if strings.Contains(prompt, unsupported) {
 					t.Errorf("Codex was told to call %q: %s", unsupported, prompt)
 				}
 			}
 			if !strings.Contains(prompt, h.info["box"].Executable) || !strings.Contains(prompt, "tool task_spawn") {
 				t.Errorf("assignment has no verified executable and scoped arguments: %s", prompt)
+			}
+			if tool == "task_plan" && (!strings.Contains(prompt, "`tool task_plan`") || !strings.Contains(prompt, "`tool task_review`")) {
+				t.Errorf("Codex task_plan assignment missing unified terminal delegation tools: %s", prompt)
 			}
 			assertTerminalOwnTools(t, prompt)
 			assertScopedHandoff(t, prompt)
@@ -552,8 +553,8 @@ func TestGoldenTaskLeaderEntries(t *testing.T) {
 				s, f, h := taskHandoffTestFixture(t, agent)
 				f.hello.Locale = locale
 				prompt := taskLeaderTestStart(t, s, f)
-				if !strings.Contains(prompt, "you are the leader of this task") {
-					t.Fatalf("not started as a leader: %s", prompt)
+				if !strings.Contains(prompt, "agent hierarchy depth=1/8") {
+					t.Fatalf("missing agent hierarchy startup context: %s", prompt)
 				}
 				terminal := taskHandoffTestExecutable(t, prompt) == h.info["box"].Executable
 				if terminal != (entry == "terminal") || strings.Contains(prompt, "use `task_spawn`") == terminal {
@@ -582,9 +583,10 @@ func TestTaskLeaderWithoutTerminalEntryKeepsItsNote(t *testing.T) {
 				h.info["box"] = proto.NodeInfo{Executable: "personad"}
 			}
 			prompt := taskLeaderTestStart(t, s, f)
-			if !strings.Contains(prompt, prompts.RenderTaskLeader(prompts.TaskLeader{})) || strings.Contains(prompt, "from this terminal") ||
+			want := prompts.RenderAgentHierarchy(prompts.AgentHierarchy{Depth: 1, MaxDepth: defaultMaxAgentDepth, HasEntry: state == "mcp"})
+			if !strings.Contains(prompt, want) || strings.Contains(prompt, "from this terminal") ||
 				strings.Contains(prompt, "`tool task_plan`") || strings.Contains(prompt, "`tool task_review`") {
-				t.Fatalf("a leader without a verified terminal entry was pointed at one: %s", prompt)
+				t.Fatalf("a task agent without a verified terminal entry was pointed at one: %s", prompt)
 			}
 		})
 	}

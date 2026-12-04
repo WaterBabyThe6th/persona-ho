@@ -177,6 +177,8 @@ type Service struct {
 	taskStarting atomic.Int64
 	// leaderStarts counts leaders through linking: only legacy one-shot discovery waits for them (task_leader.go).
 	leaderStarts atomic.Int64
+	// maxDepth overrides defaultMaxAgentDepth in tests (0 uses defaultMaxAgentDepth, agent_depth.go).
+	maxDepth int
 	// mcpChanges wakes tool discovery when task membership or leader rights change.
 	mcpChanges mcpToolChanges
 	// toolNodeWait overrides default per-method tool node timeouts in tests (tool_node_wait.go).

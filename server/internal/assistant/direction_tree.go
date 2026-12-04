@@ -505,14 +505,15 @@ type treeBuild struct {
 	workersUnder map[treeAttach][]string
 }
 
-// index adds to-do t, and the leader Agents it has.
+// index adds to-do t and all Agents it links (any source can supervise child tasks).
 func (tb *treeBuild) index(t listedTodo) {
 	tb.todos[t.ID] = t
 	for _, a := range t.Agents {
-		if a.Source == sourceLeader {
-			k := [2]string{a.MachineID, a.SessionID}
-			tb.leaderAgent[k] = append(tb.leaderAgent[k], t.ID)
+		if a.Source == sourceReview {
+			continue
 		}
+		k := [2]string{tb.s.canonical(a.MachineID), a.SessionID}
+		tb.leaderAgent[k] = append(tb.leaderAgent[k], t.ID)
 	}
 }
 
@@ -641,9 +642,9 @@ func (tb *treeBuild) isOpen(id string) bool {
 	return ok
 }
 
-// leaderOf is where worker task t is listed under a leader Agent: the open leader task whose active leader Agent its
-// supervisor names, else (a leader started again) the current leader Agent of the open leader task its worker row
-// names (leaderSupervisor's rule). False for any other task, and for a worker whose leader's task is not open.
+// leaderOf is where child task t is listed under a parent Agent: the open parent task whose active Agent its
+// supervisor names (preferring Via), else (a parent started again) the current active Agent of the open parent task
+// its Via names (leaderSupervisor's rule). False for any other task, and when the parent task is not open.
 func (tb *treeBuild) leaderOf(t Todo) (treeAttach, bool) {
 	if t.Supervision == nil {
 		return treeAttach{}, false
@@ -653,8 +654,13 @@ func (tb *treeBuild) leaderOf(t Todo) (treeAttach, bool) {
 		return treeAttach{}, false
 	}
 	k := [2]string{tb.s.canonical(machine), sid}
+	for _, a := range t.Agents {
+		if a.Via != "" && a.Via != t.ID && tb.isOpen(a.Via) && treeActiveLeader(tb.s, tb.todos[a.Via].Todo, k) {
+			return treeAttach{task: a.Via, agent: k}, true
+		}
+	}
 	for _, id := range tb.leaderAgent[k] {
-		if id != t.ID && tb.isOpen(id) && treeActiveLeader(tb.todos[id].Todo, k) {
+		if id != t.ID && tb.isOpen(id) && treeActiveLeader(tb.s, tb.todos[id].Todo, k) {
 			return treeAttach{task: id, agent: k}, true
 		}
 	}
@@ -662,45 +668,74 @@ func (tb *treeBuild) leaderOf(t Todo) (treeAttach, bool) {
 	var at treeAttach
 	found := false
 	for _, a := range t.Agents {
-		if a.Source != sourceWorker || a.Via == "" || a.Via == t.ID || !tb.isOpen(a.Via) {
+		if a.Via == "" || a.Via == t.ID || !tb.isOpen(a.Via) {
 			continue
 		}
 		for _, l := range tb.todos[a.Via].Agents {
-			if l.Source == sourceLeader && l.active() && (!found || l.LinkedAt.After(best.LinkedAt)) {
+			if l.Source != sourceReview && l.active() && (!found || l.LinkedAt.After(best.LinkedAt)) {
 				best, found = l, true
-				at = treeAttach{task: a.Via, agent: [2]string{l.MachineID, l.SessionID}}
+				at = treeAttach{task: a.Via, agent: [2]string{tb.s.canonical(l.MachineID), l.SessionID}}
 			}
 		}
 	}
 	return at, found
 }
 
-// treeActiveLeader: k is an active leader Agent of t.
-func treeActiveLeader(t Todo, k [2]string) bool {
+// treeActiveLeader: k is an active Agent of t (any non-review source).
+func treeActiveLeader(s *Service, t Todo, k [2]string) bool {
 	return slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
-		return a.Source == sourceLeader && a.active() && a.MachineID == k[0] && a.SessionID == k[1]
+		return a.Source != sourceReview && a.active() && s.canonical(a.MachineID) == k[0] && a.SessionID == k[1]
 	})
 }
 
-// taskOwner is t's supervisor, or its task leader's own supervisor for a worker listed on its own.
+// taskOwner is t's supervisor, walking up any ancestor Agent chain (with cycle protection) to the root conversation.
 func (tb *treeBuild) taskOwner(t Todo) string {
 	if t.Supervision == nil {
 		return ""
 	}
-	sup := t.Supervision.Supervisor
-	if machine, sid, ok := parseLeaderRef(sup); ok {
-		sup = ""
-		// Todo reads use different row orders. The lowest ID gives the same owner in each read.
-		best := ""
-		for _, id := range tb.leaderAgent[[2]string{tb.s.canonical(machine), sid}] {
-			if l := tb.todos[id].Todo; l.Supervision != nil && (best == "" || id < best) {
-				if _, _, ref := parseLeaderRef(l.Supervision.Supervisor); !ref {
-					best, sup = id, l.Supervision.Supervisor
+	visited := map[string]bool{}
+	if t.ID != "" {
+		visited[t.ID] = true
+	}
+	cur := t
+	for {
+		if cur.Supervision == nil {
+			return ""
+		}
+		sup := cur.Supervision.Supervisor
+		machine, sid, ok := parseLeaderRef(sup)
+		if !ok {
+			return sup
+		}
+		k := [2]string{tb.s.canonical(machine), sid}
+		// Prefer Via when it points to a known ancestor todo with (machine, sid), else deterministic lowest ID.
+		bestID := ""
+		for _, a := range cur.Agents {
+			if a.Via != "" && a.Via != cur.ID && !visited[a.Via] {
+				if parent, exists := tb.todos[a.Via]; exists && slices.ContainsFunc(parent.Agents, func(pa TodoAgent) bool {
+					return tb.s.canonical(pa.MachineID) == k[0] && pa.SessionID == k[1]
+				}) {
+					bestID = a.Via
+					break
 				}
 			}
 		}
+		if bestID == "" {
+			for _, id := range tb.leaderAgent[k] {
+				if id == cur.ID || visited[id] {
+					continue
+				}
+				if l := tb.todos[id].Todo; l.Supervision != nil && (bestID == "" || id < bestID) {
+					bestID = id
+				}
+			}
+		}
+		if bestID == "" {
+			return ""
+		}
+		visited[bestID] = true
+		cur = tb.todos[bestID].Todo
 	}
-	return sup
 }
 
 // attributedDirection is shared by the board, open tree and ended-task reads in v2. Legacy reads use the supervisor.

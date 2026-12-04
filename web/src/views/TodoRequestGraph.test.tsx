@@ -343,9 +343,9 @@ describe("a piece's Agent tree", () => {
 
   beforeEach(() => { agentsOpened.length = 0; draw(); });
 
-  it("grows under the card: the leader, its workers, then its subagents, each a level in, an ended one grey with a check", () => {
+  it("grows under the card: the root Agent, its child Agents, then its subagents, each a level in, an ended one grey with a check", () => {
     expect([...tree().querySelectorAll("[data-tree-row]")].map((r) => [r.getAttribute("data-tree-row"), r.getAttribute("data-tree-role"), r.getAttribute("data-tree-depth")])).toEqual([
-      ["mac/L", "lead", "0"], ["mac/W1", "worker", "1"], ["mac/W2", "worker", "1"], ["sub:mac/L/e1", "subagent", "1"], ["sub:mac/L/r1", "subagent", "1"],
+      ["mac/L", "root", "0"], ["mac/W1", "child", "1"], ["mac/W2", "child", "1"], ["sub:mac/L/e1", "subagent", "1"], ["sub:mac/L/r1", "subagent", "1"],
     ]);
     expect(tree().textContent).toContain("5 Agents");
     expect(line("mac/L").textContent).toContain("Lead the search work");
@@ -401,5 +401,58 @@ describe("a piece's Agent tree", () => {
     expect(card("lead").hasAttribute("data-lit")).toBe(true);
     leave(line("mac/W1"));
     expect(card("lead").hasAttribute("data-lit")).toBe(false);
+  });
+
+  it("renders multi-level depth 1 -> 2 -> 3 hierarchies with mask names, depth badges, and generalized child-agent tooltip copy", () => {
+    const deepTodos = [
+      todo("root", {
+        title: "Ship feature",
+        agents: [{ machine_id: "mac", session_id: "A1", linked_at: at(30), source: "leader", mask_id: "arch", mask_name: "Architect" }],
+      }),
+      todo("mid", {
+        title: "Build UI",
+        agents: [{ machine_id: "mac", session_id: "A2", linked_at: at(25), source: "worker" }],
+      }),
+      todo("leaf", {
+        title: "Run tests",
+        agents: [{ machine_id: "mac", session_id: "A3", linked_at: at(20), source: "spawned" }],
+      }),
+    ];
+    const deepSessions = [
+      session("A1", { title: "Plan architecture", depth: 1, mask_id: "arch", mask_name: "Architect" }),
+      session("A2", { title: "Build frontend", depth: 2, parent_todo_id: "root", parent_session_id: "A1", mask_id: "fe", mask_name: "Web Frontend" }),
+      session("A3", { title: "Verify suite", depth: 3, parent_todo_id: "mid", parent_session_id: "A2" }),
+    ];
+    act(() => root.render(
+      <TodoRequestGraph todos={deepTodos} lookup={makeSessionLookup(deepSessions)} machines={machines} onOpenTodo={(id) => opened.push(id)} />,
+    ));
+    const deepTree = host.querySelector<HTMLElement>('[data-agent-tree="todo:root"]')!;
+    expect([...deepTree.querySelectorAll("[data-tree-row]")].map((r) => [
+      r.getAttribute("data-tree-row"),
+      r.getAttribute("data-tree-role"),
+      r.getAttribute("data-tree-depth"),
+      r.getAttribute("data-session-depth"),
+      r.getAttribute("data-tree-mask"),
+      r.querySelector("[data-tree-badge]")?.textContent ?? "",
+    ])).toEqual([
+      ["mac/A1", "root", "0", "1", "Architect", "Architect"],
+      ["mac/A2", "child", "1", "2", "Web Frontend", "Web Frontend"],
+      ["mac/A3", "child", "2", "3", null, "L3"],
+    ]);
+    // Card footer prefers mask name for the primary Agent
+    expect(card("root").querySelector("[data-node-agent]")!.textContent).toContain("Architect");
+    // Tooltip uses mask name or generalized "Child Agent" + depth badge, never hardcoded "worker"
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      card("root").focus();
+    });
+    const tipText = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+    expect(tipText).toContain("Architect");
+    expect(tipText).toContain("Web Frontend");
+    expect(tipText).toContain("L2");
+    expect(tipText).toContain("Child Agent");
+    expect(tipText).toContain("L3");
+    expect(tipText.toLowerCase()).not.toContain("worker");
+    act(() => card("root").blur());
   });
 });

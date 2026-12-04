@@ -678,13 +678,15 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if t.TodoID != "" {
 		entry = s.taskEntry(ctx, m.ID, fit)
 		rules = append(rules, prompts.RenderTaskHandoff(entry))
-	}
-	switch {
-	case t.Role == roleLeader: // what it may hand out, and how its workers reach it (task_leader.go)
-		// Through the terminal entry the handoff note above names, for an Agent without the Persona MCP (#12136).
-		rules = append(rules, prompts.RenderTaskLeader(prompts.TaskLeader{Terminal: entry.Terminal()}))
-	case t.Parent != "":
-		rules = append(rules, prompts.RenderTaskWorker())
+		lin := s.planTaskLineage(t)
+		rules = append(rules, prompts.RenderAgentHierarchy(prompts.AgentHierarchy{
+			Depth:         lin.Depth,
+			MaxDepth:      s.maxAgentDepth(),
+			ParentSession: lin.parentRef(),
+			ParentTodoID:  lin.ParentTodoID,
+			Terminal:      entry.Terminal(),
+			HasEntry:      entry.MCP || entry.Terminal(),
+		}))
 	}
 	// Files for the user are named by path, never pasted into the reply (task_files.go, #10511). Always asked for,
 	// unlike the closeout form below, which depends on a switch.

@@ -125,14 +125,6 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 			return proto.TextResult(err.Error(), true)
 		}
 	}
-	switch call.Name {
-	case "task_plan", "agent_start":
-		// A task's agent does the work itself (supervise_leader.go); the hub's own starts (an inbox hand-off) are not
-		// a model's call and come through runTool.
-		if err := s.workerRefusal(ctx, call.MachineID, call.SessionID); err != nil {
-			return proto.TextResult(err.Error(), true)
-		}
-	}
 	// A model's call says which conversation asked (task_brief.go callerOrigin); the hub's own runTool calls do not.
 	ctx = withToolCaller(ctx, call.MachineID, call.SessionID)
 	outward := s.outwardReader(ctx, call.MachineID, call.SessionID)

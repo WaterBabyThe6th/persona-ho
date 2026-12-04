@@ -238,8 +238,69 @@ func taskSpaceRootFromContext(ctx context.Context) (string, bool) {
 	return call.root, call.held
 }
 
-// sessionTaskSpaceRoot finds the leader task whose agent this is. Done tasks remain eligible so an explicit resume
-// reopens their recorded workspace; released or dismissed links no longer confer placement.
+// rootTodoLocked walks up parent Via links (with cycle protection) to find the top-level ancestor to-do ID.
+// Caller must hold s.todos.mu.RLock().
+func (s *Service) rootTodoLocked(startID string) string {
+	if startID == "" {
+		return ""
+	}
+	cur := startID
+	visited := map[string]bool{}
+	for cur != "" && !visited[cur] {
+		visited[cur] = true
+		todo := s.todos.todos[cur]
+		if todo == nil {
+			return cur
+		}
+		parent := ""
+		for _, a := range todo.Agents {
+			if a.Via != "" && a.Via != cur && s.todos.todos[a.Via] != nil {
+				parent = a.Via
+				break
+			}
+		}
+		if parent == "" {
+			return cur
+		}
+		cur = parent
+	}
+	return cur
+}
+
+// todoUnderRootLocked reports whether todoID is root or descends from root through Via links (with cycle protection).
+// Caller must hold s.todos.mu.RLock().
+func (s *Service) todoUnderRootLocked(todoID, root string) bool {
+	if todoID == "" || root == "" {
+		return false
+	}
+	if todoID == root {
+		return true
+	}
+	cur := todoID
+	visited := map[string]bool{}
+	for cur != "" && !visited[cur] {
+		if cur == root {
+			return true
+		}
+		visited[cur] = true
+		todo := s.todos.todos[cur]
+		if todo == nil {
+			return false
+		}
+		parent := ""
+		for _, a := range todo.Agents {
+			if a.Via != "" && a.Via != cur && s.todos.todos[a.Via] != nil {
+				parent = a.Via
+				break
+			}
+		}
+		cur = parent
+	}
+	return false
+}
+
+// sessionTaskSpaceRoot finds the top-level ancestor task whose workspace this session belongs to (any depth).
+// Done tasks remain eligible so an explicit resume reopens their recorded workspace; released or dismissed links no longer confer placement.
 func (s *Service) sessionTaskSpaceRoot(ctx context.Context, machine, session string) string {
 	if session == "" || !s.todosLoaded() {
 		return ""
@@ -249,16 +310,10 @@ func (s *Service) sessionTaskSpaceRoot(ctx context.Context, machine, session str
 	s.todos.mu.RLock()
 	for _, todo := range s.todos.todos {
 		for _, agent := range todo.Agents {
-			if agent.MachineID != machine || agent.SessionID != session || agent.ReleasedAt != nil || agent.DismissedAt != nil {
+			if s.canonical(agent.MachineID) != machine || agent.SessionID != session || agent.ReleasedAt != nil || agent.DismissedAt != nil {
 				continue
 			}
-			candidate := ""
-			switch agent.Source {
-			case sourceLeader:
-				candidate = todo.ID
-			case sourceWorker:
-				candidate = agent.Via
-			}
+			candidate := s.rootTodoLocked(todo.ID)
 			if candidate != "" && (root == "" || todo.DoneAt == nil) {
 				root = candidate
 			}
@@ -374,15 +429,17 @@ func (s *Service) taskSpaceTried(root string) time.Time {
 	return s.taskSpaces.tried[root]
 }
 
-// taskSpaceMachines are all computers with an Agent under root, including workers on other machines.
+// taskSpaceMachines are all computers with an active Agent under root (at any depth), including children on other machines.
 func (s *Service) taskSpaceMachines(root string) map[string]bool {
 	out := map[string]bool{}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	for _, todo := range s.todos.todos {
+		if !s.todoUnderRootLocked(todo.ID, root) {
+			continue
+		}
 		for _, agent := range todo.Agents {
-			belongs := agent.Source == sourceLeader && todo.ID == root || agent.Source == sourceWorker && agent.Via == root
-			if belongs && agent.ReleasedAt == nil && agent.DismissedAt == nil {
+			if agent.ReleasedAt == nil && agent.DismissedAt == nil {
 				out[s.canonical(agent.MachineID)] = true
 			}
 		}
@@ -390,7 +447,7 @@ func (s *Service) taskSpaceMachines(root string) map[string]bool {
 	return out
 }
 
-// taskSpaceBusy requires every Agent under the top-level task, and anything else live in that workspace, to be gone
+// taskSpaceBusy requires every Agent under the top-level task (at any depth), and anything else live in that workspace, to be gone
 // or confirmed stopped. Every agent's own machine must have answered a session list; a missing machine is never
 // proof of retirement. lastStop distinguishes a stale idle row from a genuinely resumed Agent with newer activity.
 func (s *Service) taskSpaceBusy(root, workspace string, lists map[string][]proto.Session, seen doneSeen) bool {
@@ -404,9 +461,11 @@ func (s *Service) taskSpaceBusy(root, workspace string, lists map[string][]proto
 	busy := false
 	s.todos.mu.RLock()
 	for _, todo := range s.todos.todos {
+		if !s.todoUnderRootLocked(todo.ID, root) {
+			continue
+		}
 		for _, agent := range todo.Agents {
-			belongs := agent.Source == sourceLeader && todo.ID == root || agent.Source == sourceWorker && agent.Via == root
-			if !belongs || agent.ReleasedAt != nil || agent.DismissedAt != nil {
+			if agent.ReleasedAt != nil || agent.DismissedAt != nil {
 				continue
 			}
 			key := [2]string{s.canonical(agent.MachineID), agent.SessionID}

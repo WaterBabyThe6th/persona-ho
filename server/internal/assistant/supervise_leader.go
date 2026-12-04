@@ -85,6 +85,9 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 		if task.Parent != "" {
 			return conversation, nil
 		}
+		if _, _, agentRef := parseLeaderRef(conversation); agentRef {
+			return conversation, nil
+		}
 		supervisor, _ = s.defaultPlanSupervisor(ctx, conversation, "")
 		if task.Supervisor != "" && s.isLeader(ctx, task.Supervisor) {
 			supervisor = task.Supervisor
@@ -272,7 +275,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 	// Explicit escalations keep their destination; needs_user alone is not an escalation.
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
 		g.Kind != sigAsk && g.Kind != sigEscalated && g.Kind != sigStuckEscalated &&
-		!(g.Kind == sigDecide && g.Unreachable && g.Recipient != "" && g.To == cfg.Main) {
+		!(g.Kind == sigDecide && ((g.Unreachable && g.Recipient != "" && g.To == cfg.Main) || (g.To != "" && (s.isLeaderRef(g.To) || s.agentSupervised(t))))) {
 		return s.effectiveSupervisor(ctx, cfg, t)
 	}
 	own := s.ownSupervisor(cfg)
@@ -403,25 +406,6 @@ func askedIn(list []prompts.SuperviseEntry) bool {
 func (s *Service) escalateToMain(t Todo, round int, why, recommend string) {
 	s.signal(superviseSignal{Todo: t.ID, Kind: sigEscalated, Key: fmt.Sprintf("needs_user@%d@%s", round, time.Now().UTC().Format(time.RFC3339Nano)),
 		Detail: clip(oneLine(why), 200), Ask: clip(oneLine(recommend), 200)})
-}
-
-// workerRefusal refuses task_plan and agent_start from an agent handed out as a task's agent: it does the work itself,
-// with its own in-session subagents, so tasks do not spawn tasks without end. The main conversation and leaders hand
-// out freely.
-func (s *Service) workerRefusal(ctx context.Context, machine, self string) error {
-	if self == "" || s.supervises(ctx, self) {
-		return nil
-	}
-	if s.devs != nil {
-		machine = s.devs.Canonical(machine) // as the task's agents are kept
-	}
-	t, ok := s.taskOf(ctx, machine, self)
-	if !ok {
-		return nil
-	}
-	return fmt.Errorf("you are the agent of task %s (%s): an agent handed out as a task does not hand out Persona tasks "+
-		"(task_plan, agent_start). Do the work here, with your own in-session subagents if it splits; if it needs another "+
-		"task, say so to your supervisor (report_to_supervisor)", t.ID, t.Title)
 }
 
 // ---- assistant.leaders ----

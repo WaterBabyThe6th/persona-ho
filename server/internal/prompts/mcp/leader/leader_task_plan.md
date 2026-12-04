@@ -1,6 +1,6 @@
 Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.
 
-Hand part of your own task to workers: each task you give this starts a new coding agent on a computer, beneath the task you lead, at once, with no card for the user to start it. You get this tool only because your task was handed out as a leader task. Workers belong to this task only: you cannot pick another to-do (todo_id is refused, and every task sets role=worker), a worker cannot hand work on, and at most 8 workers of this task run at a time. A worker that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with "Persona · supervision"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.{{template "shared/mcp_language" .}}
+Delegate part of your work to child Agents: each task starts a new coding agent beneath your task/session immediately, with no card for the user to start it. Child tasks belong to your scope (todo_id is refused; at most 8 open direct children at a time; nesting is capped by max_depth=8). Prefer completing well-scoped work directly and pick an appropriate mask via agent_masks when delegating. A child that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the child where you run. Child reports, stops, stalls, reviews, and escalated decisions reach you in a "Persona · supervision" message; your own reports go to your supervisor. Give each child done_when and review it with task_review when its supervision message arrives. Returns at once with each child's to-do and depth; it does not confirm the agent started.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,23 +19,17 @@ Hand part of your own task to workers: each task you give this starts a new codi
         "required": [
           "title",
           "prompt",
-          "role",
           "readonly"
         ],
         "additionalProperties": false,
         "properties": {
           "title": {
             "type": "string",
-            "description": "the worker's task in a short line"
+            "description": "the child task in a short line"
           },
           "prompt": {
             "type": "string",
-            "description": "the worker's first message: everything it needs to do the work without asking you"
-          },
-          "role": {
-            "type": "string",
-            "enum": ["worker"],
-            "description": "required: worker; a worker cannot hand work on"
+            "description": "the child agent's first message: everything it needs to do the work without asking you"
           },
           "machine": {
             "type": "string",

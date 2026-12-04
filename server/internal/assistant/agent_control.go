@@ -404,8 +404,9 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	if !s.supervises(ctx, self) && !s.liveSideSupervisor(ctx, self) {
 		return "", fmt.Errorf("only the main conversation and a direction's lead supervise agents: from here, send it without a task")
 	}
-	if a.Role != "" && a.Role != roleLeader {
-		return "", errors.New(`role must be "leader" or omitted for a worker`)
+	a.Role = strings.TrimSpace(a.Role)
+	if a.Role != "" && a.Role != "worker" && a.Role != roleLeader {
+		return "", fmt.Errorf(`role %q is not one: "worker" or "leader"`, a.Role)
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {
@@ -517,7 +518,14 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 			return Todo{}, false, err
 		}
 		if opts.role == roleLeader {
-			if _, _, leads := s.leaderTask(ctx, am.ID, c.SessionID); !leads {
+			hasLeaderSource := false
+			for _, a := range t.Agents {
+				if s.canonical(a.MachineID) == s.canonical(am.ID) && a.SessionID == c.SessionID && a.active() && a.Source == sourceLeader {
+					hasLeaderSource = true
+					break
+				}
+			}
+			if !hasLeaderSource {
 				return Todo{}, false, fmt.Errorf("the Agent already works on open task %s as a worker; the leader role is assigned when adopting an Agent on no open task", t.ID)
 			}
 		}

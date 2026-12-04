@@ -143,9 +143,6 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 				if err := s.dispatchToolGuard(ctx, c.Ref.Machine, c.Ref.Session, "agent_start"); err != nil {
 					return nil, err
 				}
-				if err := s.workerRefusal(ctx, c.Ref.Machine, c.Ref.Session); err != nil {
-					return nil, err
-				}
 				launch = &a2aLaunch{CWD: a.CWD, Launcher: a.Launcher, Tier: strings.TrimSpace(a.Tier), PermissionMode: a.PermissionMode, Pending: true, Subagent: true}
 			} else if spaceScoped {
 				return nil, errA2ASpaceScope // no unsolicited message to another session from a space

@@ -317,8 +317,8 @@ func TestLinkedTodoGetsASupervisor(t *testing.T) {
 	}
 }
 
-// The depth cap holds for the tasks agent tasks make: an agent that became a task hands out none itself.
-func TestAgentTaskWorkerCannotHandOutTasks(t *testing.T) {
+// Generalized agents are no longer blocked by workerRefusal: a task's agent can delegate within max_depth.
+func TestAgentTaskWorkerCanDelegateWithinDepthCap(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := context.Background()
 	agentTasksOn(t, s)
@@ -326,35 +326,22 @@ func TestAgentTaskWorkerCannotHandOutTasks(t *testing.T) {
 	if _, err := s.runTool(ctx, "server", "conv2", "agent_start", args); err != nil { // s1, a task
 		t.Fatal(err)
 	}
-	started := onlyTodo(s)
 	if _, err := s.runTool(ctx, "server", "conv1", "agent_start", args); err != nil { // a second task, not a manual adoption
 		t.Fatal(err)
 	}
 	if todoCount(s) != 2 {
 		t.Fatalf("%d todos", todoCount(s))
 	}
-	var sessions []string
-	for _, todo := range s.todosOf(ctx, "*") {
-		sessions = append(sessions, todo.Agents[0].SessionID)
+	// A depth-1 task agent can delegate via task_plan when depth <= max_depth.
+	res := s.mcpCall(ctx, "box", "s1", "task_plan", workerArgs(nil), false)
+	if res.IsError {
+		t.Fatalf("depth-1 task agent task_plan failed: %+v", res)
 	}
-	for _, sid := range sessions {
-		err := s.workerRefusal(ctx, "box", sid)
-		if err == nil || !strings.Contains(err.Error(), "does not hand out Persona tasks") {
-			t.Fatalf("%s: %v", sid, err)
-		}
-		res := s.Tool(ctx, ToolCall{Name: "agent_start", MachineID: "box", SessionID: sid, Arguments: args})
-		if !res.IsError || !strings.Contains(res.Content[0].Text, "does not hand out Persona tasks") {
-			t.Fatalf("agent_start from %s: %+v", sid, res)
-		}
-	}
-	if !strings.Contains(s.workerRefusal(ctx, "box", "s1").Error(), started.ID) || todoCount(s) != 2 {
-		t.Fatalf("%d todos", todoCount(s))
-	}
-	// The conversations that hand out are not limited.
-	for _, self := range []string{"conv1", "conv2"} {
-		if err := s.workerRefusal(ctx, "server", self); err != nil {
-			t.Fatalf("%s refused: %v", self, err)
-		}
+	// When max_depth == 1, delegating to depth 2 is refused by the depth circuit breaker.
+	s.maxDepth = 1
+	res = s.mcpCall(ctx, "box", "s1", "task_plan", workerArgs(nil), false)
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "max_depth") {
+		t.Fatalf("expected max_depth refusal, got: %+v", res)
 	}
 }
 

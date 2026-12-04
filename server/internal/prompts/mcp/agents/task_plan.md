@@ -27,7 +27,6 @@ Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks 
         "required": [
           "title",
           "prompt",
-          "role",
           "readonly",
           "user_requested",
           "why"
@@ -109,11 +108,6 @@ Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks 
               "bypassPermissions"
             ],
             "description": "empty: default"
-          },
-          "role": {
-            "type": "string",
-            "enum": ["worker", "leader"],
-            "description": "leader starts/reviews workers"
           },
           "ultracode": {
             "type": "boolean",

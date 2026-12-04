@@ -212,7 +212,7 @@ func completedWorkerSets(todos map[string]*Todo) map[string]workerCompletion {
 		parent := t.PartOf
 		if parent == "" {
 			for _, a := range t.Agents {
-				if a.Source == sourceWorker && a.Via != "" {
+				if a.Via != "" && todos[a.Via] != nil && a.Via != t.ID {
 					parent = a.Via
 					break
 				}
@@ -297,7 +297,7 @@ func (s *Service) orphanWatch(ctx context.Context, now time.Time) {
 			found[t.ID] = q
 		} else if orphaned {
 			if group := workers[t.ID]; !group.incomplete && len(group.accepted) > 0 && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
-				return a.active() && a.Source == sourceLeader
+				return a.active()
 			}) {
 				o.workerSet = group.key()
 				o.key += "|workers:" + o.workerSet

@@ -198,9 +198,8 @@ type PlanTask struct {
 	// opened that has no agent yet, such as the todo a Lark topic opened (the lark module's thread_open.go). Checked when the
 	// plan is made and again when it starts; it is not what the apps send back with an edit.
 	ReuseTodo string `json:"reuse_todo,omitempty"`
-	// Role: every new task declares "worker" or "leader". A leader may hand out workers beneath its task
-	// (task_leader.go, #3656); a role-less task in a legacy stored plan remains an ordinary worker. Parent: the
-	// leader's task this task is a worker of; the hub's, never what a tool call or an edit says.
+	// Role: optional legacy metadata ("worker" or "leader"); all coding Agents have unified delegation capabilities.
+	// Parent: the parent task this task is delegated beneath; hub-owned, never set by a tool call or edit.
 	Role   string `json:"role,omitempty"`
 	Parent string `json:"parent,omitempty"`
 	// PartOf and After: the request the task's to-do is a piece of and the pieces of it the to-do waits for
@@ -270,9 +269,11 @@ type PlanTask struct {
 	// autoRetrying: this try is the hub's automatic retry of a passing failure (start_auto_retry.go).
 	autoRetrying bool
 	// inPane: the kept tab this try starts in (task_retry), "" for a new one.
-	inPane    string
-	planID    string
-	planIndex int
+	inPane             string
+	planID             string
+	planIndex          int
+	spawnParentMachine string
+	spawnParentSession string
 	// The preview is metadata-only until admission saves its naming operation.
 	dispatchedWorkspace *dispatchedWorkspacePlan
 	// cwdStatus: what worktree.status said of cwdStatusOf (machine NUL cleaned cwd) in this resolve, kept so that

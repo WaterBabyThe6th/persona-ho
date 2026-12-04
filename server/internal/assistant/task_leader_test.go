@@ -164,8 +164,8 @@ func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 	if v := todo.Supervision; v == nil || v.Supervisor != "conv1" {
 		t.Fatalf("the leader's own task is supervised by the conversation that handed it out: %+v", v)
 	}
-	if prompt, _ := f.starts[0]["prompt"].(string); !strings.Contains(prompt, "you are the leader of this task") {
-		t.Fatalf("the leader's first message does not say it leads: %s", prompt)
+	if prompt, _ := f.starts[0]["prompt"].(string); !strings.Contains(prompt, "agent hierarchy depth=1/8") {
+		t.Fatalf("the task agent's first message lacks hierarchy context: %s", prompt)
 	}
 
 	var restricted []proto.Tool
@@ -174,8 +174,8 @@ func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 			restricted = append(restricted, tl)
 		}
 	}
-	if len(restricted) != 1 || !strings.Contains(restricted[0].Description, "Hand part of your own task to workers") {
-		t.Fatalf("the leader's tools: %+v", restricted)
+	if len(restricted) != 1 || !strings.Contains(restricted[0].Description, "Delegate part of your work to child Agents") {
+		t.Fatalf("the agent's tools: %+v", restricted)
 	}
 	var schema map[string]any
 	if err := json.Unmarshal(restricted[0].InputSchema, &schema); err != nil {
@@ -184,22 +184,17 @@ func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 	taskSchema := schema["properties"].(map[string]any)["tasks"].(map[string]any)
 	item := taskSchema["items"].(map[string]any)
 	fields := item["properties"].(map[string]any)
-	// A nested distinct_from.todo_id explains separation; it cannot select a worker's to-do.
+	// A nested distinct_from.todo_id explains separation; it cannot select an existing to-do.
 	if fields["todo_id"] != nil || item["additionalProperties"] != false {
-		t.Fatalf("the leader must not be able to select an existing worker to-do: %+v", item)
+		t.Fatalf("the agent must not be able to select an existing to-do: %+v", item)
 	}
-	role, ok := fields["role"].(map[string]any)
-	if !ok || !reflect.DeepEqual(role["enum"], []any{"worker"}) ||
-		!slices.Contains(item["required"].([]any), any("role")) {
-		t.Fatalf("the leader's task must require role=worker: %+v", item)
+	if _, hasRole := fields["role"]; hasRole || slices.Contains(item["required"].([]any), any("role")) {
+		t.Fatalf("agent task_plan schema should no longer expose or require role: %+v", item)
 	}
 	override, _ := fields["distinct_from"].(map[string]any)
 	distinct, _ := override["items"].(map[string]any)
 	if !reflect.DeepEqual(distinct["required"], []any{"todo_id", "reason"}) {
 		t.Fatalf("the duplicate override needs a to-do ID and reason: %+v", distinct)
-	}
-	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", "someone-else", false, false)); slices.Contains(got, "task_plan") {
-		t.Fatalf("an agent of no task got task_plan: %v", got)
 	}
 
 	for _, session := range []string{"", "s1"} {
@@ -211,15 +206,16 @@ func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 		t.Fatalf("guest received runtime leader tools: %v", got)
 	}
 
+	// Generalized agents: child tasks also receive task_plan and task_review.
 	w := planWorker(t, s, f, nil)
-	if got := s.runtimeLeaderTools(ctx, "box", w.Agents[0].SessionID, false); len(got) != 0 {
-		t.Fatalf("worker received runtime leader tools: %v", got)
+	if got := leaderToolNames(s.runtimeLeaderTools(ctx, "box", w.Agents[0].SessionID, false)); !slices.Equal(got, []string{"task_plan", "task_review"}) {
+		t.Fatalf("child agent did not receive unified runtime delegation tools: %v", got)
 	}
-	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", w.Agents[0].SessionID, false, false)); slices.Contains(got, "task_plan") {
-		t.Fatalf("a worker got task_plan: %v", got)
+	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", w.Agents[0].SessionID, false, false)); !slices.Contains(got, "task_plan") || !slices.Contains(got, "task_review") {
+		t.Fatalf("child agent missing unified task_plan/task_review: %v", got)
 	}
 	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", "s1", false, false)); !slices.Contains(got, "report_to_supervisor") {
-		t.Fatalf("the leader lost the agents' own tools: %v", got)
+		t.Fatalf("the agent lost the agents' own tools: %v", got)
 	}
 }
 
@@ -250,7 +246,7 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 	refused("an agent of no task", call("someone-else", workerArgs(nil)), "unknown tool task_plan")
 	refused("a call with no session", call("", workerArgs(nil)), "unknown tool task_plan")
 	refused("a leader taking another todo", call("s1", workerArgs(map[string]any{"todo_id": other.ID})), "todo_id")
-	refused("a leader making a leader", call("s1", workerArgs(map[string]any{"role": "leader"})), "role")
+	refused("a parent passing unknown role", call("s1", workerArgs(map[string]any{"role": "boss"})), "role")
 	refused("a leader attaching files", call("s1", workerArgs(map[string]any{"attachments": []string{"/tmp/a.png"}})), "attachments")
 	if got := len(todosOpenedBy(s, "box/s1")); got != 0 {
 		t.Fatalf("refused calls opened %d todos", got)
@@ -270,8 +266,8 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 	if mode, _ := starts[1]["permission_mode"].(string); mode != "bypassPermissions" {
 		t.Fatalf("the worker's permission: %v", starts[1])
 	}
-	if prompt, _ := starts[1]["prompt"].(string); !strings.Contains(prompt, "handed to you by the leader") {
-		t.Fatalf("the worker is not told who handed it the task: %s", prompt)
+	if prompt, _ := starts[1]["prompt"].(string); !strings.Contains(prompt, "agent hierarchy depth=2/8; parent=agent box/s1") {
+		t.Fatalf("the child is not told its depth and parent: %s", prompt)
 	}
 	waitFor(t, "the worker's link", func() bool {
 		l := todosOpenedBy(s, "box/s1")
@@ -299,20 +295,23 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 		t.Fatalf("the user was pushed %d notifications for the leader's workers", n-pushesBefore)
 	}
 
-	// A worker has no dispatch right, and is told why; neither has anyone else's agent.
+	// Generalized agents: a depth-2 child can delegate a distinct depth-3 task, subject to max_depth.
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle},
 		proto.Session{SessionID: a.SessionID, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking})
-	refused("a worker's task_plan", call(a.SessionID, workerArgs(nil)), "does not hand out Persona tasks")
-	refused("a worker's task_plan, with the leader's role", call(a.SessionID, leaderPlanArgs("leader")), "does not hand out Persona tasks")
-	if got := len(todosOpenedBy(s, a.SessionID)); got != 0 {
-		t.Fatalf("a worker opened %d todos", got)
+	res = call(a.SessionID, workerArgs(map[string]any{"title": "补边界测试", "prompt": "补充边界条件单元测试", "done_when": []string{"边界测试通过"}}))
+	if res.IsError || !strings.Contains(res.Content[0].Text, "depth=3") {
+		t.Fatalf("depth-2 child task_plan failed: %+v", res)
 	}
+	s.maxDepth = 2
+	refused("child exceeding max_depth", call(a.SessionID, workerArgs(map[string]any{"title": "超深任务", "prompt": "不应启动"})), "max_depth")
+	s.maxDepth = 0
 
-	// The leader's task closes: its tool goes, and it cannot plan more.
+	// When the task closes and the agent session is gone, it can no longer plan.
 	if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now().Add(-time.Minute)); err != nil || !ok {
 		t.Fatalf("closing the leader's task: %v %v", ok, err)
 	}
-	refused("a closed task's leader", call("s1", workerArgs(nil)))
+	f.setSessions("box")
+	refused("a closed task's gone agent", call("s1", workerArgs(nil)), "unknown tool task_plan")
 }
 
 func TestLeaderTaskPlanStartHost(t *testing.T) {
@@ -682,8 +681,8 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 	if got := leaderToolNames(restarted.sessionMCPTools(ctx, "box", "s1", false, false)); !slices.Contains(got, "task_plan") {
 		t.Fatalf("the leader's tools after a restart: %v", got)
 	}
-	if got := leaderToolNames(restarted.sessionMCPTools(ctx, "box", worker, false, false)); slices.Contains(got, "task_plan") {
-		t.Fatalf("a worker's tools after a restart: %v", got)
+	if got := leaderToolNames(restarted.sessionMCPTools(ctx, "box", worker, false, false)); !slices.Contains(got, "task_plan") || !slices.Contains(got, "task_review") {
+		t.Fatalf("a child agent's unified tools after a restart: %v", got)
 	}
 	wr := todoNow(restarted, w.ID)
 	if v := wr.Supervision; v == nil || v.Supervisor != "box/s1" || len(v.DoneWhen) != 2 {
@@ -721,49 +720,30 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 	}
 }
 
-// A legacy one-shot list waits for the leader being linked, bounded; a revision-aware caller returns immediately and
-// recovers through its cursor instead. The wait alone grants rights to nobody.
+// Generalized coding Agents receive task_plan and task_review immediately without waiting on sourceLeader linking,
+// while empty sessions and guests still receive none.
 func TestLegacyTaskLeaderListWaitsForItsLink(t *testing.T) {
 	s, _ := newQuietService(t)
-	old := leaderListWait
-	leaderListWait = 400 * time.Millisecond
-	t.Cleanup(func() { leaderListWait = old })
 	ctx := context.Background()
 
-	if got := s.leaderTools(ctx, "box", "sx"); got != nil {
-		t.Fatalf("no leader is starting: %v", got)
+	if got := s.leaderTools(ctx, "box", ""); got != nil {
+		t.Fatalf("empty session received leader tools: %v", got)
 	}
-	s.leaderStarts.Add(1)
-	start := time.Now()
-	if got := s.leaderTools(ctx, "box", "sx"); got != nil || time.Since(start) < 300*time.Millisecond {
-		t.Fatalf("an unlinked agent while a leader starts: %v after %s", got, time.Since(start))
-	}
-	todo, err := s.createTaskTodo(ctx, "leader", "", "conv1", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.AfterFunc(100*time.Millisecond, func() {
-		_ = s.linkTodoAgentWithSource(ctx, todo.ID, "box", "sx", "leader", "/code/app", "", "", sourceLeader, "")
-		s.leaderStarts.Add(-1)
-	})
 	if got := leaderToolNames(s.leaderTools(ctx, "box", "sx")); !slices.Equal(got, []string{"task_plan", "task_review"}) {
-		t.Fatalf("the leader's list after its link: %v", got)
+		t.Fatalf("non-guest coding agent tools: %v", got)
 	}
-
-	s.leaderStarts.Add(1)
-	defer s.leaderStarts.Add(-1)
-	start = time.Now()
+	start := time.Now()
 	watched := s.sessionMCPToolsSince(ctx, "box", "other", false, false, "a-revision")
 	if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
-		t.Fatalf("a revision-aware list waited for the legacy startup window: %s", elapsed)
+		t.Fatalf("a revision-aware list waited unexpectedly: %s", elapsed)
 	}
-	if got := leaderToolNames(watched["tools"].([]proto.Tool)); slices.Contains(got, "task_plan") || slices.Contains(got, "task_review") {
-		t.Fatalf("an unrelated agent gained leader rights: %v", got)
+	if got := leaderToolNames(watched["tools"].([]proto.Tool)); !slices.Contains(got, "task_plan") || !slices.Contains(got, "task_review") {
+		t.Fatalf("non-guest coding agent missing unified delegation tools: %v", got)
 	}
 }
 
-// Registration after the initial list invalidates its cursor. No startup counter
-// or finite wait window is involved, and late watch subscription cannot lose it.
+// Registration after the initial list invalidates its cursor (for task_spawn and task-scoped tools),
+// while unified task_plan and task_review are available to non-guest coding Agents immediately.
 func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := context.Background()
@@ -771,9 +751,12 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.Supervisor = "conv1"; return true }); err != nil {
+		t.Fatal(err)
+	}
 	before := s.sessionMCPToolsSince(ctx, "box", "sx", false, false, "")
-	if got := leaderToolNames(before["tools"].([]proto.Tool)); slices.Contains(got, "task_plan") || slices.Contains(got, "task_review") {
-		t.Fatalf("unlinked agent has leader tools: %v", got)
+	if got := leaderToolNames(before["tools"].([]proto.Tool)); !slices.Contains(got, "task_plan") || !slices.Contains(got, "task_review") || slices.Contains(got, "task_spawn") {
+		t.Fatalf("unlinked coding agent tools: %v", got)
 	}
 	cursor := before["revision"].(string)
 	_, changed := s.mcpChanges.snapshot()
@@ -787,40 +770,42 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	}
 	after := s.sessionMCPToolsSince(ctx, "box", "sx", false, false, cursor)
 	names := leaderToolNames(after["tools"].([]proto.Tool))
-	if after["revision"] == cursor || !slices.Contains(names, "task_plan") || !slices.Contains(names, "task_review") {
-		t.Fatalf("late leader list: %+v", after)
-	}
-	if got := s.leaderTools(ctx, "box", "other"); got != nil {
-		t.Fatalf("another Agent gained rights: %v", got)
+	if after["revision"] == cursor || !slices.Contains(names, "task_plan") || !slices.Contains(names, "task_review") || !slices.Contains(names, "task_spawn") {
+		t.Fatalf("linked agent list: %+v", after)
 	}
 
-	// Completing the task invalidates discovery too, and the tools disappear.
+	// Completing the task invalidates discovery too, and task_spawn disappears.
 	if ok, err := s.autoDoneTodo(ctx, todo.ID, "done", time.Now()); err != nil || !ok {
 		t.Fatalf("close: %v %v", ok, err)
 	}
 	closed := s.sessionMCPToolsSince(ctx, "box", "sx", false, false, after["revision"].(string))
-	if got := leaderToolNames(closed["tools"].([]proto.Tool)); slices.Contains(got, "task_plan") || slices.Contains(got, "task_review") {
-		t.Fatalf("closed task kept leader tools: %v", got)
+	if got := leaderToolNames(closed["tools"].([]proto.Tool)); slices.Contains(got, "task_spawn") {
+		t.Fatalf("closed task kept task_spawn: %v", got)
 	}
 }
 
-// The messages the leader and its workers are given.
+// The messages and hierarchy prompts given to coding Agents and parent supervisors.
 func TestTaskLeaderMessages(t *testing.T) {
-	for _, want := range []string{"you are the leader of this task", "task_plan", "default permission mode", "Persona · supervision", "task_review", "stop and ask the user"} {
+	for _, want := range []string{"task_plan", "default permission mode", "Persona · supervision", "task_review", "stop and ask the user"} {
 		if !strings.Contains(prompts.RenderTaskLeader(prompts.TaskLeader{}), want) {
-			t.Errorf("the leader's brief lacks %q", want)
+			t.Errorf("the legacy leader brief lacks %q", want)
 		}
 	}
-	for _, want := range []string{"handed to you by the leader", "report_to_supervisor", "cannot hand it on", "stop and ask the user"} {
+	for _, want := range []string{"delegated by a parent Agent", "report_to_supervisor", "stop and ask the user"} {
 		if !strings.Contains(prompts.RenderTaskWorker(), want) {
-			t.Errorf("the worker's brief lacks %q", want)
+			t.Errorf("the legacy worker brief lacks %q", want)
+		}
+	}
+	for _, want := range []string{"agent hierarchy depth=1/8", "parent=root conversation", "task_plan", "agent_masks", "task_review", "task_spawn", "report_to_supervisor"} {
+		if !strings.Contains(prompts.RenderAgentHierarchy(prompts.AgentHierarchy{Depth: 1, MaxDepth: 8, HasEntry: true}), want) {
+			t.Errorf("the hierarchy brief lacks %q", want)
 		}
 	}
 	entries := []prompts.SuperviseEntry{{ID: "todo_1", Title: "改登录页", Kind: "report", Report: "question", Said: "用哪个分支？", Step: 2, Steps: 5,
 		DoneWhen: []string{"测试通过"}, Round: 1}}
 	got := prompts.RenderWorkerSupervise(entries)
-	for _, want := range []string{"Persona · supervision: 1 of the worker tasks", `1. "改登录页" (todo_1): the worker reports a question for you (step 2 of 5)`,
-		"sent back 1 time(s)", "Done when: 测试通过", "It said:\n   用哪个分支？", "task_review", "You can review your own workers only"} {
+	for _, want := range []string{"Persona · supervision: 1 of the child tasks", `1. "改登录页" (todo_1): the worker reports a question for you (step 2 of 5)`,
+		"sent back 1 time(s)", "Done when: 测试通过", "It said:\n   用哪个分支？", "task_review", "You can review your direct children"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the worker supervision message lacks %q:\n%s", want, got)
 		}
@@ -894,12 +879,12 @@ func TestTaskLeaderReviewsItsWorkers(t *testing.T) {
 		}
 	}
 	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", "s1", false, false)); !slices.Contains(got, "task_review") || !slices.Contains(got, "task_plan") {
-		t.Fatalf("the leader's tools: %v", got)
+		t.Fatalf("the parent's tools: %v", got)
 	}
-	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", w1.Agents[0].SessionID, false, false)); slices.Contains(got, "task_review") {
-		t.Fatalf("a worker got task_review: %v", got)
+	if got := leaderToolNames(s.sessionMCPTools(ctx, "box", w1.Agents[0].SessionID, false, false)); !slices.Contains(got, "task_review") {
+		t.Fatalf("child agent missing unified task_review: %v", got)
 	}
-	// Not the leader's to review: its own task, another task, a to-do of the main chat; and nobody else may review a worker.
+	// Not the parent's to review: its own task, another task, a to-do of the main chat; and a sibling cannot review another sibling.
 	other, err := s.createTaskTodo(ctx, "别的任务", "", "conv1", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -907,7 +892,7 @@ func TestTaskLeaderReviewsItsWorkers(t *testing.T) {
 	refused("the leader's own task", review("s1", map[string]any{"todo_id": leader.ID, "verdict": "accepted"}), "not one of your workers")
 	refused("another task", review("s1", map[string]any{"todo_id": other.ID, "verdict": "accepted"}), "not one of your workers")
 	refused("an agent of no task", review("someone-else", map[string]any{"todo_id": w1.ID, "verdict": "accepted"}), "unknown tool task_review")
-	refused("a worker's review of a sibling", review(w1.Agents[0].SessionID, map[string]any{"todo_id": w2.ID, "verdict": "accepted"}), "unknown tool task_review")
+	refused("a worker's review of a sibling", review(w1.Agents[0].SessionID, map[string]any{"todo_id": w2.ID, "verdict": "accepted"}), "not one of your workers")
 	refused("a field outside the schema", review("s1", map[string]any{"todo_id": w1.ID, "verdict": "accepted", "outcome": "cannot"}), "only the fields")
 	refused("rework with nothing said", review("s1", map[string]any{"todo_id": w1.ID, "verdict": "rework"}), "say what is missing")
 	if cur := todoNow(s, w1.ID); cur.DoneAt != nil || cur.Supervision.State != "" {

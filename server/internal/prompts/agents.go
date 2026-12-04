@@ -310,6 +310,20 @@ func RenderTaskLeader(l TaskLeader) string { return render("agents/task_leader",
 // RenderTaskWorker is what follows the prompt of a worker a task leader handed out (agents/task_worker).
 func RenderTaskWorker() string { return render("agents/task_worker", struct{}{}) }
 
+// AgentHierarchy holds the authoritative nesting depth, parent lineage, and terminal entry info
+// injected into every task Agent's startup prompt (agents/agent_hierarchy).
+type AgentHierarchy struct {
+	Depth         int
+	MaxDepth      int
+	ParentSession string // "machine/session" when supervised by a parent Agent; empty when supervised by a root conversation
+	ParentTodoID  string // parent to-do ID when delegated beneath another task
+	Terminal      bool   // true when verified terminal entry (`tool task_plan` / `tool task_review`) applies
+	HasEntry      bool   // true when either Persona MCP or verified terminal entry is available (guards advertising task_spawn)
+}
+
+// RenderAgentHierarchy renders the depth-aware unified capability and soft-guidance startup context.
+func RenderAgentHierarchy(h AgentHierarchy) string { return render("agents/agent_hierarchy", h) }
+
 // RenderTaskFiles is the hand-over rule every task's prompt carries (agents/task_files, #10511): a file the user
 // should get is named by its absolute path, never pasted as text. It is always asked for, unlike the closeout form,
 // which depends on a switch. language is the user's language by its own name; empty keeps the original Chinese.

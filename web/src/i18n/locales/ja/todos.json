@@ -289,7 +289,7 @@
   "grouping_folder": "フォルダ別",
   "grouping_direction": "常駐の方向別",
   "grouping_request": "依頼別",
-  "direction_unlisted_other": "常駐のグループにない未完了のToDoがほかに {count} 件あります（リードの Agent の下のワーカータスクなど）。状態でグループ分けするとすべてのToDoが表示されます。",
+  "direction_unlisted_other": "常駐のグループにない未完了のToDoがほかに {count} 件あります（親 Agent の下にある子タスクなど）。状態でグループ分けするとすべてのToDoが表示されます。",
   "section_awaiting_review": "提供済み・確認待ち",
   "section_pr": "マージ待ち",
   "section_other": "その他の未完了",

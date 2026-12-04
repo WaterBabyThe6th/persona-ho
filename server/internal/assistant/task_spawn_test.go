@@ -43,14 +43,24 @@ func TestTaskSpawnStaysOnCallersSupervisedTodo(t *testing.T) {
 	s, f, before := spawnFixture(t, "codex", "plan")
 	ctx := context.Background()
 	tools := s.sessionMCPTools(ctx, "box", "s1", false, false)
-	if !toolListed(tools, "task_spawn") || toolListed(tools, "task_plan") {
+	if !toolListed(tools, "task_spawn") || !toolListed(tools, "task_plan") || !toolListed(tools, "task_review") {
 		t.Fatalf("ordinary task Agent's tools: %+v", tools)
 	}
 	res := s.mcpCall(ctx, "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
 	if res.IsError {
 		t.Fatal(res.Content)
 	}
-	var out map[string]string
+	var out struct {
+		MachineID       string `json:"machine_id"`
+		SessionID       string `json:"session_id"`
+		TodoID          string `json:"todo_id"`
+		Supervisor      string `json:"supervisor"`
+		Parent          string `json:"parent"`
+		Depth           int    `json:"depth"`
+		ParentMachineID string `json:"parent_machine_id"`
+		ParentSessionID string `json:"parent_session_id"`
+		ParentTodoID    string `json:"parent_todo_id"`
+	}
 	if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +69,9 @@ func TestTaskSpawnStaysOnCallersSupervisedTodo(t *testing.T) {
 		t.Fatalf("spawn changed the task or its supervision: %+v", after)
 	}
 	a := after.Agents[1]
-	if a.Source != "spawned" || a.Via != "box/s1" || a.SessionID != "s2" || out["session_id"] != a.SessionID ||
-		out["todo_id"] != before.ID || out["supervisor"] != "conv1" || out["parent"] != "box/s1" {
+	if a.Source != "spawned" || a.Via != "box/s1" || a.SessionID != "s2" || out.SessionID != a.SessionID ||
+		out.TodoID != before.ID || out.Supervisor != "conv1" || out.Parent != "box/s1" ||
+		out.Depth != 2 || out.ParentMachineID != "box" || out.ParentSessionID != "s1" || out.ParentTodoID != before.ID {
 		t.Fatalf("child link/receipt: %+v, %+v", a, out)
 	}
 	start := f.starts[len(f.starts)-1]

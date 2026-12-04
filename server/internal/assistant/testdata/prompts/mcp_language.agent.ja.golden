@@ -838,5 +838,279 @@
         }
       }
     }
+  },
+  {
+    "name": "task_plan",
+    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nDelegate part of your work to child Agents: each task starts a new coding agent beneath your task/session immediately, with no card for the user to start it. Child tasks belong to your scope (todo_id is refused; at most 8 open direct children at a time; nesting is capped by max_depth=8). Prefer completing well-scoped work directly and pick an appropriate mask via agent_masks when delegating. A child that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the child where you run. Child reports, stops, stalls, reviews, and escalated decisions reach you in a \"Persona · supervision\" message; your own reports go to your supervisor. Give each child done_when and review it with task_review when its supervision message arrives. Returns at once with each child's to-do and depth; it does not confirm the agent started.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "tasks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": [
+              "title",
+              "prompt",
+              "readonly"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "the child task in a short line"
+              },
+              "prompt": {
+                "type": "string",
+                "description": "the child agent's first message: everything it needs to do the work without asking you"
+              },
+              "machine": {
+                "type": "string",
+                "description": "machine id; empty: the computer you run on"
+              },
+              "machine_policy": {
+                "type": "string",
+                "enum": [
+                  "fixed",
+                  "flexible"
+                ],
+                "description": "fixed (default): keep this machine; flexible: a failed launcher health check may move it to another computer"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "the project directory: absolute path or ~/…; empty: your own directory when the worker runs on your computer"
+              },
+              "launcher": {
+                "type": "string",
+                "description": "launcher name, one that machine has; empty: the default"
+              },
+              "host": {
+                "type": "string",
+                "description": "agy (companion) or an enabled engine such as herdr. Overrides the preset host."
+              },
+              "model": {
+                "type": "string",
+                "description": "model id; empty: the launcher's default"
+              },
+              "tier": {
+                "type": "string",
+                "description": "an Agent preset (a tier of the model profile in use); explicit launcher, model, effort and speed override it"
+              },
+              "mask": {
+                "type": "string",
+                "description": "agent mask id (from agent_masks); explicit options override it"
+              },
+              "speed": {
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "fast",
+                  "ultrafast"
+                ],
+                "description": "new-start speed; explicit choice overrides the tier. standard/omitted: launcher default. Codex: fast, ultrafast; Claude Code: fast only"
+              },
+              "effort": {
+                "type": "string",
+                "description": "explicit effort override; omit to use the tier's"
+              },
+              "permission": {
+                "type": "string",
+                "enum": [
+                  "bypassPermissions",
+                  "plan"
+                ],
+                "description": "empty: the default mode for a writable task. Claude-family launchers always use bypassPermissions; readonly=true adds a first-prompt constraint; Codex keeps plan; TRAE CLI and omp take none"
+              },
+              "multi_issue_report": {
+                "type": "boolean",
+                "description": "Only for a report investigating several issues; requires a findings list before park or close."
+              },
+              "readonly": {
+                "type": "boolean",
+                "description": "true when the worker only reads (looks things up, reads code, changes no project files); false when it changes files. The first message automatically adds the read-only constraint. Claude-family launchers use bypassPermissions; Codex keeps its plan sandbox"
+              },
+              "done_when": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {
+                  "type": "string"
+                },
+                "description": "what done means: results the worker must show, one each; the worker is told them"
+              },
+              "goal": {
+                "type": "string",
+                "description": "a read-only worker's goal: what you get from it, in one sentence (a writable worker needs done_when instead); estimates are automatic for both"
+              },
+              "distinct_from": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "todo_id",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "todo_id": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "description": "required for each open todo whose saved repository issue/PR link this worker references: its todo_id and why this is separate work, kept in the brief"
+              },
+              "expect_minutes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "optional minutes override; omit/0 for comparable history or the 60-minute system_default. Review at 1×; stuck at 1.5× (min 20m); overdue at 3× (min 24h)"
+              },
+              "why": {
+                "type": "string",
+                "description": "optional: one line on why this machine and directory"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "task_review",
+    "description": "Close, send back or escalate one of the child tasks you delegated with task_plan (or a descendant escalated to you via a decision; any unrelated task is refused). accepted: the work meets its done_when (you checked the evidence): the task closes. With a nonempty current done_when, accepted requires exactly one check per current criterion, each met=true with nonblank evidence. Missing, duplicate, unknown or unmet checks and blank evidence are refused before any review or completion is written. cancelled and tasks without done_when keep their existing behavior. rework: say what is missing (note, or checks that are not met): stalled/low-ROI churn (repeated_error, low_roi_edge, or omitted rework_kind) caps at 2 rounds, while external_input/substantive_new cap at 10 total, after which it escalates up as a decision; prefer accepted with a brief note over low-ROI edge cases once core criteria are met. needs_user: only for a decision that is not yours: reason says what to decide and recommend what you would pick; it escalates up to your supervisor (parent Agent or root conversation), and no card goes to the user directly from here. cancelled: not to be done: the task closes and its agent is closed. A child's supervision message tells you when one needs this.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "todo_id",
+        "verdict"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "todo_id": {
+          "type": "string",
+          "description": "the worker's task id, as the supervision message and task_plan's answer give it"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "rework",
+            "needs_user",
+            "cancelled",
+            "findings"
+          ]
+        },
+        "findings_review": {
+          "type": "object",
+          "description": "verdict=findings: omit to read; supply the displayed version to confirm and record dispositions without moving task state.",
+          "required": [
+            "version"
+          ],
+          "properties": {
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dispositions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "follow_up_todo_id": {
+                    "type": "string",
+                    "description": "Single supervised to-do for the exact next action in done_when (legacy)."
+                  },
+                  "follow_up_todo_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Supervised to-dos splitting the next action; bind via part_of, done_when, or explicit next-action reference in title/notes. Exclusive with follow_up_todo_id."
+                  },
+                  "needs_user_todo_id": {
+                    "type": "string",
+                    "description": "Child to-do whose needs_user card reason is the exact next action."
+                  },
+                  "wait_target": {
+                    "type": "string",
+                    "description": "May match one park evidence target."
+                  },
+                  "done_evidence": {
+                    "type": "string",
+                    "description": "Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."
+                  },
+                  "owner_drop_decision_id": {
+                    "type": "string",
+                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' decision with reason."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "rework_kind": {
+          "type": "string",
+          "enum": [
+            "external_input",
+            "substantive_new",
+            "repeated_error",
+            "low_roi_edge"
+          ],
+          "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+        },
+        "note": {
+          "type": "string",
+          "description": "rework: what is missing, written to the worker; accepted and cancelled: one line of why"
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": [
+              "criterion",
+              "met"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "criterion": {
+                "type": "string",
+                "description": "one of the task's done_when"
+              },
+              "met": {
+                "type": "boolean"
+              },
+              "evidence": {
+                "type": "string",
+                "description": "what shows it, or what is missing"
+              }
+            }
+          },
+          "description": "each done_when with whether it is met, and the evidence"
+        },
+        "reason": {
+          "type": "string",
+          "description": "needs_user: one sentence on what is to be decided"
+        },
+        "recommend": {
+          "type": "string",
+          "description": "needs_user: the option you recommend"
+        }
+      }
+    }
   }
 ]

@@ -48,12 +48,13 @@ var leaderListWait = 8 * time.Second
 func (a TodoAgent) active() bool { return a.ReleasedAt == nil && a.DismissedAt == nil }
 
 // linkSource is the todo_agents source and via the agent of plan task t is linked with.
+// Parent is checked before legacy Role so child tasks never lose their parent todo link.
 func (t PlanTask) linkSource() (source, via string) {
 	switch {
-	case t.Role == roleLeader:
-		return sourceLeader, ""
 	case t.Parent != "":
 		return sourceWorker, t.Parent
+	case t.Role == roleLeader:
+		return sourceLeader, ""
 	}
 	return "manual", ""
 }
@@ -72,22 +73,74 @@ func (s *Service) linkPlanAgent(ctx context.Context, t PlanTask, mid, sid string
 	return err
 }
 
-// leaderTask is the open task agent machine/session leads, with the agent's own row; false for any other agent.
+// leaderTask is the open task agent machine/session actively works on, with the agent's own row, regardless of source.
 func (s *Service) leaderTask(ctx context.Context, machine, session string) (Todo, TodoAgent, bool) {
 	if session == "" {
 		return Todo{}, TodoAgent{}, false
 	}
 	machine = s.canonical(machine)
 	t, ok := s.taskOf(ctx, machine, session)
-	if !ok || t.Cancelled() {
+	if !ok || t.Cancelled() || t.DoneAt != nil {
 		return Todo{}, TodoAgent{}, false
 	}
 	for _, a := range t.Agents {
-		if a.MachineID == machine && a.SessionID == session && a.active() && a.Source == sourceLeader {
+		if a.MachineID == machine && a.SessionID == session && a.active() {
 			return t, a, true
 		}
 	}
 	return Todo{}, TodoAgent{}, false
+}
+
+// releasedFromOpenTodo reports whether (machine, session) was released or dismissed from an open to-do
+// (and is not currently active on one), preventing replaced Agents from acting on or outside their former task.
+func (s *Service) releasedFromOpenTodo(ctx context.Context, machine, session string) bool {
+	if session == "" {
+		return false
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return false
+	}
+	machine = s.canonical(machine)
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	for _, t := range s.todos.todos {
+		if t.DoneAt != nil || t.Cancelled() {
+			continue
+		}
+		for _, a := range t.Agents {
+			if a.MachineID == machine && a.SessionID == session && !a.active() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// agentPlanScope resolves the task/session scope for an Agent calling task_plan or task_review:
+// any active Agent on an open to-do, or a live non-guest non-assistant session without an open to-do.
+func (s *Service) agentPlanScope(ctx context.Context, machine, session string) (*leaderScope, bool) {
+	if session == "" {
+		return nil, false
+	}
+	if lead, agent, ok := s.leaderTask(ctx, machine, session); ok {
+		return &leaderScope{task: lead, agent: agent}, true
+	}
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
+		return nil, false
+	}
+	if s.releasedFromOpenTodo(ctx, machine, session) {
+		return nil, false
+	}
+	canonicalMachine := s.canonical(machine)
+	if sess, ok := s.session(ctx, canonicalMachine, session); ok && !sess.Assistant && !sess.IsDeleted() {
+		return &leaderScope{agent: TodoAgent{
+			MachineID: canonicalMachine,
+			SessionID: session,
+			Cwd:       sess.Cwd,
+			Title:     sess.Title,
+		}}, true
+	}
+	return nil, false
 }
 
 // taskOfAny is taskOf plus the tasks whose agent is released or dismissed: a leader whose agent was replaced still has
@@ -114,23 +167,15 @@ func (s *Service) taskOfAny(ctx context.Context, mid, sid string) (Todo, bool) {
 	return Todo{}, false
 }
 
-// isLeaderSession: machine/session is a task leader's agent, whatever the state of its row. Both are needed: a session id
-// alone is not unique across computers.
+// isLeaderSession reports whether (canonical(machine), sid) is linked to any to-do (any source)
+// or recorded as Supervision.Supervisor on any to-do.
 func (s *Service) isLeaderSession(machine, sid string) bool {
 	if sid == "" {
 		return false
 	}
-	machine = s.canonical(machine)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	for _, t := range s.todos.todos {
-		for _, a := range t.Agents {
-			if a.MachineID == machine && a.SessionID == sid && a.Source == sourceLeader {
-				return true
-			}
-		}
-	}
-	return false
+	return s.isLeaderSessionLocked(machine, sid)
 }
 
 // agentSupervised: task t's supervisor is a task leader's agent, not a conversation.
@@ -157,41 +202,103 @@ func (s *Service) isLeaderRef(ref string) bool {
 	return ok && s.isLeaderSession(m, sid)
 }
 
-// leaderSupervisor is the leader agent that supervises task t now: the session its ledger names while that is the
-// agent of an open leader task, else the current agent of the leader task its worker's row says it belongs to (a leader
-// started again has a new session). supervised says t's supervisor is a leader agent at all; ok that it can be reached.
+// leaderSupervisor is the parent Agent that supervises task t now: the session its ledger names while that is an
+// active agent of an open parent task (any source), else the current active agent of the parent task its agent's Via
+// points to (a parent started again has a new session), else a live standalone parent session without a to-do.
 func (s *Service) leaderSupervisor(t Todo) (lead TodoAgent, supervised, ok bool) {
 	if !s.agentSupervised(t) {
 		return TodoAgent{}, false, false
 	}
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	open := func(l *Todo) bool { return l != nil && l.DoneAt == nil && !l.Cancelled() }
 	machine, supSession, _ := parseLeaderRef(t.Supervision.Supervisor)
 	machine = s.canonical(machine)
-	// anyMachine: the fallback by the leader task's link takes its current agent wherever it runs now (a flexible leader
+	hasTodo := false
+	s.todos.mu.RLock()
+	open := func(l *Todo) bool { return l != nil && l.DoneAt == nil && !l.Cancelled() }
+	// anyMachine: the fallback by the parent task's link takes its current agent wherever it runs now (a flexible parent
 	// started again on another computer); the ledger's own session is matched on its computer.
 	pick := func(l *Todo, sid string, anyMachine bool) {
 		for _, a := range l.Agents {
-			if (anyMachine || a.MachineID == machine) && a.active() && a.Source == sourceLeader && (sid == "" || a.SessionID == sid) && (!ok || a.LinkedAt.After(lead.LinkedAt)) {
+			if (anyMachine || s.canonical(a.MachineID) == machine) && a.active() && a.Source != sourceReview && (sid == "" || a.SessionID == sid) && (!ok || a.LinkedAt.After(lead.LinkedAt)) {
 				lead, ok = a, true
 			}
 		}
 	}
-	for _, l := range s.todos.todos {
-		if open(l) {
-			pick(l, supSession, false)
+	// Prefer a parent to-do explicitly named by Via when it matches the ledger's supervisor session.
+	for _, a := range t.Agents {
+		if a.Via != "" && a.Via != t.ID {
+			if l := s.todos.todos[a.Via]; open(l) {
+				pick(l, supSession, false)
+			}
 		}
 	}
+	if !ok {
+		for _, l := range s.todos.todos {
+			if l.ID == t.ID {
+				continue
+			}
+			if s.todoHasAgentLocked(l, machine, supSession) {
+				hasTodo = true
+			}
+			if open(l) {
+				pick(l, supSession, false)
+			}
+		}
+	}
+	if !ok {
+		for _, a := range t.Agents {
+			if a.Via != "" && a.Via != t.ID {
+				if l := s.todos.todos[a.Via]; open(l) && (a.Source == sourceWorker || s.todoHasAgentLocked(l, machine, supSession)) {
+					pick(l, "", true)
+				}
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
 	if ok {
 		return lead, true, true
 	}
-	for _, a := range t.Agents {
-		if a.Source == sourceWorker && a.Via != "" && open(s.todos.todos[a.Via]) {
-			pick(s.todos.todos[a.Via], "", true)
+	// Standalone parent session (no to-do ever owned it): reachable while live and online.
+	if !hasTodo {
+		if sess, listed := s.session(context.Background(), machine, supSession); listed && !sess.Assistant && !sess.IsDeleted() && sess.Status != proto.StatusOffline {
+			return TodoAgent{MachineID: machine, SessionID: supSession, Cwd: sess.Cwd, Title: sess.Title}, true, true
 		}
 	}
-	return lead, true, ok
+	return lead, true, false
+}
+
+// liveLeaderAgent resolves an agent supervisor reference ("machine/session") to its currently reachable TodoAgent.
+func (s *Service) liveLeaderAgent(ref string) (TodoAgent, bool) {
+	machine, sid, ok := parseLeaderRef(ref)
+	if !ok {
+		return TodoAgent{}, false
+	}
+	machine = s.canonical(machine)
+	var best TodoAgent
+	found, hasTodo := false, false
+	s.todos.mu.RLock()
+	for _, l := range s.todos.todos {
+		if s.todoHasAgentLocked(l, machine, sid) {
+			hasTodo = true
+		}
+		if l.DoneAt != nil || l.Cancelled() {
+			continue
+		}
+		for _, a := range l.Agents {
+			if s.canonical(a.MachineID) == machine && a.SessionID == sid && a.active() && a.Source != sourceReview && (!found || a.LinkedAt.After(best.LinkedAt)) {
+				best, found = a, true
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	if found {
+		return best, true
+	}
+	if !hasTodo {
+		if sess, listed := s.session(context.Background(), machine, sid); listed && !sess.Assistant && !sess.IsDeleted() && sess.Status != proto.StatusOffline {
+			return TodoAgent{MachineID: machine, SessionID: sid, Cwd: sess.Cwd, Title: sess.Title}, true
+		}
+	}
+	return TodoAgent{}, false
 }
 
 // leaderPlanTool is the restricted task_plan a task leader gets, under the name the model calls (prompts/mcp/leader).
@@ -207,6 +314,7 @@ func leaderToolList() []proto.Tool {
 }
 
 // runtimeLeaderTools supplies plugin registration schemas and checks individual sessions at tool activation.
+// Any non-guest coding Agent receives task_plan and task_review regardless of task source or role.
 func (s *Service) runtimeLeaderTools(ctx context.Context, machine, session string, guestHint bool) []proto.Tool {
 	if guestHint {
 		return nil
@@ -215,54 +323,35 @@ func (s *Service) runtimeLeaderTools(ctx context.Context, machine, session strin
 		if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
 			return nil
 		}
-		if _, _, ok := s.leaderTask(ctx, machine, session); !ok {
+		if s.isAssistantConversation(ctx, machine, session) {
 			return nil
 		}
 	}
 	return localizedMCPTools(leaderToolList(), s.toolLanguage(ctx))
 }
 
-// leaderTools are the tools only a task leader's agent gets, on top of any agent's: none for any other agent.
+// leaderTools are the delegation/review tools (task_plan, task_review) exposed to any non-guest coding Agent session.
 func (s *Service) leaderTools(ctx context.Context, machine, session string) []proto.Tool {
 	if session == "" {
 		return nil
 	}
-	if _, _, ok := s.leaderTask(ctx, machine, session); ok {
-		return localizedMCPTools(leaderToolList(), s.toolLanguage(ctx))
-	}
-	if revision, _ := ctx.Value(revisionDiscoveryKey{}).(bool); revision {
-		return nil // a revision-aware peer recovers through its cursor, never through the legacy startup wait
-	}
-	// A legacy one-shot peer asks before the start returns and has no cursor with which to recover later. Wait only
-	// while a leader is actually starting, and only until that leader's real link grants the tools.
-	if _, ok := s.taskOf(ctx, s.canonical(machine), session); ok {
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
 		return nil
 	}
-	for deadline := time.Now().Add(leaderListWait); s.leaderStarts.Load() > 0 && time.Now().Before(deadline); {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(100 * time.Millisecond):
-		}
-		if _, _, ok := s.leaderTask(ctx, machine, session); ok {
-			return localizedMCPTools(leaderToolList(), s.toolLanguage(ctx))
-		}
+	if s.isAssistantConversation(ctx, machine, session) {
+		return nil
 	}
-	return nil
+	return localizedMCPTools(leaderToolList(), s.toolLanguage(ctx))
 }
 
-// leaderTaskPlan is task_plan called by agent machine/session through its MCP server: it runs only for the leader of
-// an open task, and only for workers beneath that task. Any other agent is refused as if the tool did not exist; a
-// task's other agents are told why.
+// leaderTaskPlan is task_plan called by coding Agent machine/session through its MCP server: it runs for any active
+// Agent on an open task (or a live non-guest non-assistant session) and plans child tasks beneath it.
 func (s *Service) leaderTaskPlan(ctx context.Context, machine, session string, args json.RawMessage) proto.ToolResult {
-	lead, agent, ok := s.leaderTask(ctx, machine, session)
+	scope, ok := s.agentPlanScope(ctx, machine, session)
 	if !ok {
-		if err := s.workerRefusal(ctx, machine, session); err != nil {
-			return proto.TextResult(err.Error(), true)
-		}
 		return proto.TextResult("unknown tool task_plan", true)
 	}
-	res, err := s.taskPlanFrom(ctx, agent.MachineID, leaderRef(agent.MachineID, session), args, &leaderScope{task: lead, agent: agent})
+	res, err := s.taskPlanFrom(ctx, scope.agent.MachineID, leaderRef(scope.agent.MachineID, session), args, scope)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
@@ -346,8 +435,10 @@ func (s *Service) checkLeaderRoom(ctx context.Context, scope *leaderScope, addin
 			continue
 		}
 		belongs := t.Supervision != nil && t.Supervision.Supervisor == ref
-		for _, a := range t.Agents {
-			belongs = belongs || a.Source == sourceWorker && a.Via == scope.task.ID && a.active()
+		if scope.task.ID != "" {
+			for _, a := range t.Agents {
+				belongs = belongs || a.Source == sourceWorker && a.Via == scope.task.ID && a.active()
+			}
 		}
 		if belongs {
 			open++
@@ -363,19 +454,24 @@ func (s *Service) checkLeaderRoom(ctx context.Context, scope *leaderScope, addin
 
 // ---- supervision messages ----
 
-// leaderConversation is the conversation above task leader agent lead: the one that handed it its task (its ledger's
-// supervisor), and the main conversation if that is gone. A leader whose own task is closed has nobody above it (""):
-// its workers were closed with it.
+// leaderConversation is the root conversation above agent lead (walking ancestor tasks with cycle protection),
+// falling back to the main conversation.
 func (s *Service) leaderConversation(ctx context.Context, lead TodoAgent) string {
-	if t, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); ok && t.Supervision != nil && t.Supervision.Supervisor != "" && !s.isLeaderRef(t.Supervision.Supervisor) {
-		return t.Supervision.Supervisor
+	if t, ok := s.taskOfAny(ctx, lead.MachineID, lead.SessionID); ok {
+		if t.Supervision != nil && t.Supervision.Supervisor != "" {
+			if !s.isLeaderRef(t.Supervision.Supervisor) {
+				return t.Supervision.Supervisor
+			}
+			if up, _ := s.supervisorAboveTask(ctx, t); up != "" {
+				return up
+			}
+		}
 	}
 	return s.settings(ctx).Main
 }
 
-// leaderAbove is the task whose agent supervises worker task t, with that agent's session (the ledger's), ok when t is
-// leader-supervised at all. It works for a released or dismissed leader too: what could not be delivered still has a
-// conversation above it to go to.
+// leaderAbove is the parent task whose agent supervises child task t, with that agent's session (the ledger's),
+// ok when t is agent-supervised at all. Works for any agent source and for closed/released parents too.
 func (s *Service) leaderAbove(t Todo) (lead Todo, session string, ok bool) {
 	if !s.agentSupervised(t) {
 		return Todo{}, "", false
@@ -384,12 +480,36 @@ func (s *Service) leaderAbove(t Todo) (lead Todo, session string, ok bool) {
 	machine = s.canonical(machine)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	for _, l := range s.todos.todos {
-		for _, a := range l.Agents {
-			if a.MachineID == machine && a.SessionID == sid && a.Source == sourceLeader {
-				return copyTodoLocked(l), sid, true
+	// Prefer a parent to-do explicitly named by Via when it links (machine, sid).
+	var viaFallback *Todo
+	for _, a := range t.Agents {
+		if a.Via != "" && a.Via != t.ID {
+			if l := s.todos.todos[a.Via]; l != nil {
+				if s.todoHasAgentLocked(l, machine, sid) {
+					return copyTodoLocked(l), sid, true
+				}
+				if viaFallback == nil {
+					viaFallback = l
+				}
 			}
 		}
+	}
+	var best *Todo
+	for _, l := range s.todos.todos {
+		if l.ID == t.ID || !s.todoHasAgentLocked(l, machine, sid) {
+			continue
+		}
+		if best == nil ||
+			(l.DoneAt == nil && best.DoneAt != nil) ||
+			((l.DoneAt == nil) == (best.DoneAt == nil) && l.ID < best.ID) {
+			best = l
+		}
+	}
+	if best != nil {
+		return copyTodoLocked(best), sid, true
+	}
+	if viaFallback != nil {
+		return copyTodoLocked(viaFallback), sid, true
 	}
 	return Todo{}, sid, true
 }
@@ -403,18 +523,75 @@ func (s *Service) supervisorAbove(ctx context.Context, lead TodoAgent) string {
 	return s.leaderConversation(ctx, lead)
 }
 
-// supervisorAboveTask is the conversation above worker task t's leader: the conversation that supervises the leader's own
-// task, else the main conversation; "" with neither. It does not need the leader's task to be open: a closed leader's
-// workers go to this conversation (rehomeLeaderlessWorkers).
+// supervisorAboveTask walks all the way up the parent chain (with cycle protection) from agent-supervised task t
+// to return the root non-agent conversation (falling back to Main), plus the direct parent agent session id.
 func (s *Service) supervisorAboveTask(ctx context.Context, t Todo) (up, leaderSession string) {
-	lead, sid, ok := s.leaderAbove(t)
+	lead, firstSid, ok := s.leaderAbove(t)
 	if !ok {
 		return "", ""
 	}
-	if lead.Supervision != nil && lead.Supervision.Supervisor != "" && !s.isLeaderRef(lead.Supervision.Supervisor) {
-		return lead.Supervision.Supervisor, sid
+	visited := map[string]bool{}
+	if t.ID != "" {
+		visited[t.ID] = true
 	}
-	return s.settings(ctx).Main, sid
+	cur := lead
+	for cur.ID != "" {
+		if visited[cur.ID] {
+			break
+		}
+		visited[cur.ID] = true
+		if cur.Supervision == nil || cur.Supervision.Supervisor == "" {
+			return s.settings(ctx).Main, firstSid
+		}
+		sup := cur.Supervision.Supervisor
+		if !s.isLeaderRef(sup) {
+			return sup, firstSid
+		}
+		next, _, nextOK := s.leaderAbove(cur)
+		if !nextOK || next.ID == "" {
+			break
+		}
+		cur = next
+	}
+	return s.settings(ctx).Main, firstSid
+}
+
+// nearestLiveAncestor walks up from task start (with cycle protection) to find the nearest open live ancestor
+// (an active parent Agent ref, or a non-agent conversation). Returns "" when start has no supervisor at all.
+func (s *Service) nearestLiveAncestor(ctx context.Context, start Todo, excludeID string) string {
+	if start.ID == "" {
+		return s.settings(ctx).Main
+	}
+	visited := map[string]bool{}
+	if excludeID != "" {
+		visited[excludeID] = true
+	}
+	cur := start
+	for cur.ID != "" {
+		if visited[cur.ID] {
+			return ""
+		}
+		visited[cur.ID] = true
+		if cur.Supervision == nil || cur.Supervision.Supervisor == "" {
+			return ""
+		}
+		sup := cur.Supervision.Supervisor
+		if !s.isLeaderRef(sup) {
+			return sup
+		}
+		ancTodo, _, _ := s.leaderAbove(cur)
+		if ancTodo.ID != "" && visited[ancTodo.ID] {
+			return ""
+		}
+		if ancAgent, _, reachable := s.leaderSupervisor(cur); reachable {
+			return leaderRef(ancAgent.MachineID, ancAgent.SessionID)
+		}
+		if ancTodo.ID == "" {
+			return s.settings(ctx).Main
+		}
+		cur = ancTodo
+	}
+	return ""
 }
 
 // escalateLeaderSignal is signal g about a worker whose leader agent is unreachable, as a decision for the conversation
@@ -448,13 +625,16 @@ func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal,
 		Detail: why, At: g.At, Unreachable: true}
 }
 
-// leaderRoute says where signal g of a task goes when its supervisor is a leader agent: handled false for any other
-// task (digestTo decides), else the leader agent it goes to, reachable false when there is none now (the signal is
-// dropped: it never falls to the main conversation). A signal that names its conversation itself (g.To: a card's rung,
-// a decision sent up) is not one of these.
+// leaderRoute routes a supervision signal to a parent Agent session when either g.To explicitly names an agent
+// reference (e.g. an escalated sigDecide from a deeper child) or g.Todo's supervisor is an Agent session.
+// Signals naming a conversation in g.To are left to digestTo (handled false).
 func (s *Service) leaderRoute(g superviseSignal) (lead TodoAgent, handled, reachable bool) {
 	if g.To != "" {
-		return TodoAgent{}, false, false
+		if !s.isLeaderRef(g.To) {
+			return TodoAgent{}, false, false
+		}
+		lead, reachable = s.liveLeaderAgent(g.To)
+		return lead, true, reachable
 	}
 	t, ok := s.todoNow(g.Todo)
 	if !ok {
@@ -751,17 +931,57 @@ func (s *Service) escalateLeaderMessage(lead TodoAgent, all, sent, receipts []su
 
 // ---- the leader's task_review ----
 
-// leaderTaskReview is task_review called by agent machine/session through its MCP server: only for a task leader.
+// leaderTaskReview is task_review called by coding Agent machine/session through its MCP server.
 func (s *Service) leaderTaskReview(ctx context.Context, machine, session string, args json.RawMessage) proto.ToolResult {
-	_, agent, ok := s.leaderTask(ctx, machine, session)
+	scope, ok := s.agentPlanScope(ctx, machine, session)
 	if !ok {
 		return proto.TextResult("unknown tool task_review", true)
 	}
-	res, err := s.leaderReview(ctx, agent, args)
+	res, err := s.leaderReview(ctx, scope.agent, args)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
 	return proto.TextResult(res, false)
+}
+
+// agentMayReviewTask reports whether parent Agent lead may review task t:
+// either t is lead's direct child, or t is in reviewNeedsUser and lead is an open ancestor of t.
+func (s *Service) agentMayReviewTask(lead TodoAgent, t Todo) bool {
+	leadMachine := s.canonical(lead.MachineID)
+	if cur, supervised, reachable := s.leaderSupervisor(t); supervised && reachable && s.canonical(cur.MachineID) == leadMachine && cur.SessionID == lead.SessionID {
+		return true
+	}
+	if t.Supervision == nil || t.Supervision.state(t) != reviewNeedsUser || !s.agentSupervised(t) {
+		return false
+	}
+	visited := map[string]bool{}
+	if t.ID != "" {
+		visited[t.ID] = true
+	}
+	cur := t
+	for s.agentSupervised(cur) {
+		anc, _, ok := s.leaderAbove(cur)
+		if !ok {
+			return false
+		}
+		if anc.ID == "" {
+			pm, ps, parsed := parseLeaderRef(cur.Supervision.Supervisor)
+			return parsed && s.canonical(pm) == leadMachine && ps == lead.SessionID
+		}
+		if visited[anc.ID] {
+			return false
+		}
+		visited[anc.ID] = true
+		if s.leaderOpen(anc) {
+			for _, a := range anc.Agents {
+				if s.canonical(a.MachineID) == leadMachine && a.SessionID == lead.SessionID && a.active() {
+					return true
+				}
+			}
+		}
+		cur = anc
+	}
+	return false
 }
 
 // leaderReview is the leader agent's task_review on one of its direct workers: accepted or cancelled closes it and
@@ -805,8 +1025,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if !ok {
 		return "", fmt.Errorf("no task %q", a.TodoID)
 	}
-	if cur, supervised, reachable := s.leaderSupervisor(t); !supervised || !reachable || cur.MachineID != lead.MachineID || cur.SessionID != lead.SessionID {
-		return "", fmt.Errorf("task %s is not one of your workers: you review the workers you handed out with task_plan, nothing else", t.ID)
+	if !s.agentMayReviewTask(lead, t) {
+		return "", fmt.Errorf("task %s is not one of your workers: you review the direct child tasks you handed out with task_plan (or escalated descendants), nothing else", t.ID)
 	}
 	for i := range a.Checks {
 		artifacts, err := cleanCriterionArtifacts(t, a.Checks[i].Artifacts)
@@ -817,8 +1037,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	}
 	if a.Verdict == reviewFindings {
 		return s.reviewInvestigationFindings(ctx, t, a.Findings, a.Checks, lead.SessionID, func(cur Todo) bool {
-			supervisor, supervised, reachable := s.leaderSupervisor(cur)
-			return supervised && reachable && supervisor.MachineID == lead.MachineID && supervisor.SessionID == lead.SessionID
+			return s.agentMayReviewTask(lead, cur)
 		})
 	}
 	if a.Findings != nil {
@@ -837,9 +1056,11 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return "", s.taskCloseToolError(ctx, err, taskCloseGuideLeader)
 		}
 	}
-	var up string // the conversation a needs_user goes to: whoever handed the leader its task
-	if lt, ok := s.leaderTaskOf(ctx, lead); ok && lt.Supervision != nil {
-		up = lt.Supervision.Supervisor
+	var up string // nearest open live ancestor (parent Agent or root conversation) a needs_user goes to
+	if lt, ok := s.leaderTaskOf(ctx, lead); ok {
+		up = s.nearestLiveAncestor(ctx, lt, t.ID)
+	} else {
+		up = s.settings(ctx).Main
 	}
 	if a.Verdict == reviewNeedsUser && up == "" {
 		return "", errors.New("your own task has nobody to hand a decision to: decide it yourself, or review the worker with the other verdicts")
@@ -1020,11 +1241,15 @@ func (s *Service) agentSupervisedSession(machine, session string) bool {
 	return ok && s.agentSupervised(t)
 }
 
-// rehomeLeaderlessWorkers gives the open workers of a leader whose own task is closed a supervisor that can act: the
-// conversation above the leader (its own supervisor, else the main one), and with no conversation at all the worker is
-// cancelled with the reason. It runs from the watch loop and every digest, and is idempotent: a rehomed worker is no
-// longer leader-supervised.
+// rehomeLeaderlessWorkers delegates to rehomeOrphanChildren to keep existing callers and tests intact.
 func (s *Service) rehomeLeaderlessWorkers(ctx context.Context) {
+	s.rehomeOrphanChildren(ctx)
+}
+
+// rehomeOrphanChildren gives open child tasks whose parent Agent's task is closed/cancelled/missing a supervisor
+// that can act: walking up the parent chain (with cycle protection) to the nearest open ancestor Agent, else the
+// owning conversation (or Main), and cancelling the orphan child when neither exists. Idempotent.
+func (s *Service) rehomeOrphanChildren(ctx context.Context) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return
 	}
@@ -1041,16 +1266,60 @@ func (s *Service) rehomeLeaderlessWorkers(ctx context.Context) {
 	}
 }
 
-// rehomeWorker rehomes worker task t if its leader's task is closed (see rehomeLeaderlessWorkers); it gives the task as
-// it is after, and cancelled true when there was nobody to hand it to. The supervisor and the origin move together:
-// the origin is where the task's notices and receipts go.
+// nearestOpenRehomeTarget walks up from closedParent (with cycle protection) to find the nearest open ancestor
+// Agent (returning its leaderRef, its todo ID as newVia, and toAgent=true) or owning conversation / Main.
+func (s *Service) nearestOpenRehomeTarget(ctx context.Context, child Todo, closedParent Todo) (target, newVia string, toAgent bool) {
+	visited := map[string]bool{}
+	if child.ID != "" {
+		visited[child.ID] = true
+	}
+	cur := closedParent
+	for cur.ID != "" {
+		if visited[cur.ID] {
+			return s.settings(ctx).Main, "", false
+		}
+		visited[cur.ID] = true
+		if cur.Supervision == nil || cur.Supervision.Supervisor == "" {
+			return s.settings(ctx).Main, "", false
+		}
+		sup := cur.Supervision.Supervisor
+		if !s.isLeaderRef(sup) {
+			return sup, "", false
+		}
+		ancTodo, _, _ := s.leaderAbove(cur)
+		if ancTodo.ID != "" && visited[ancTodo.ID] {
+			return s.settings(ctx).Main, "", false
+		}
+		if ancAgent, _, reachable := s.leaderSupervisor(cur); reachable && (ancTodo.ID == "" || s.leaderOpen(ancTodo)) {
+			return leaderRef(ancAgent.MachineID, ancAgent.SessionID), ancTodo.ID, true
+		}
+		if ancTodo.ID == "" {
+			return s.settings(ctx).Main, "", false
+		}
+		cur = ancTodo
+	}
+	return s.settings(ctx).Main, "", false
+}
+
+// rehomeWorker rehomes child task t if its parent Agent's task is closed/cancelled/missing (see rehomeOrphanChildren);
+// it returns the task as it is after, and cancelled true when there was nobody to hand it to. Supervisor and origin
+// move together, and when rehomed to an open ancestor Agent, active agent rows pointing to the closed parent via Via
+// are updated to that ancestor's to-do ID.
 func (s *Service) rehomeWorker(ctx context.Context, t Todo) (cur Todo, cancelled bool) {
 	lead, _, ok := s.leaderAbove(t)
-	if !ok || lead.ID != "" && s.leaderOpen(lead) { // not leader-supervised, or its leader's task is open
-		return t, false
+	if !ok {
+		return t, false // not agent-supervised
 	}
-	up, _ := s.supervisorAboveTask(ctx, t)
-	if up == "" || s.isLeaderRef(up) {
+	if lead.ID != "" && s.leaderOpen(lead) {
+		return t, false // parent task is still open
+	}
+	if lead.ID == "" {
+		if _, _, reachable := s.leaderSupervisor(t); reachable {
+			return t, false // standalone parent session is still live
+		}
+	}
+	up, newVia, toAgent := s.nearestOpenRehomeTarget(ctx, t, lead)
+	if up == "" {
 		if err := s.taskCloseActivityError(ctx, t, time.Now()); err != nil {
 			s.logf("task %s: rehome deferred: %v", t.ID, err)
 			return t, false
@@ -1069,7 +1338,7 @@ func (s *Service) rehomeWorker(ctx context.Context, t Todo) (cur Todo, cancelled
 		}
 		return cur, closing.closed
 	}
-	s.logf("task %s: its task leader is gone; %s takes it over", t.ID, up)
+	s.logf("task %s: its parent task is gone; %s takes it over", t.ID, up)
 	if _, err := s.editTodo(ctx, t.ID, db.TodoEdit{Origin: &up}); err != nil {
 		s.logf("task %s: rehome: origin: %v", t.ID, err)
 		return t, false // nothing changed yet: tried again at the next pass
@@ -1079,12 +1348,21 @@ func (s *Service) rehomeWorker(ctx context.Context, t Todo) (cur Todo, cancelled
 		m.Origin = up
 	}
 	s.todos.mu.Unlock()
+	if toAgent && newVia != "" && lead.ID != "" {
+		for _, a := range t.Agents {
+			if a.active() && a.Via == lead.ID {
+				if err := s.linkTodoAgentWithSource(ctx, t.ID, a.MachineID, a.SessionID, a.Title, a.Cwd, a.Agent, a.StartError, a.Source, newVia); err != nil {
+					s.logf("task %s: rehome: via: %v", t.ID, err)
+				}
+			}
+		}
+	}
 	s.todosChanged(ctx)
 	var pending bool
 	v, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
 		v.Supervisor = up
 		if v.State == reviewRework {
-			v.State = reviewPending // what the leader asked for is with the worker: the new supervisor reviews what comes back
+			v.State = reviewPending // what the previous parent asked for is with the worker: the new supervisor reviews what comes back
 		}
 		pending = v.state(t) == reviewPending
 		return true
@@ -1094,7 +1372,7 @@ func (s *Service) rehomeWorker(ctx context.Context, t Todo) (cur Todo, cancelled
 		return t, false
 	}
 	if pending {
-		s.signalHandedOverReview(t.ID, up, reviewKey(&v), "它的 task leader 已经不在，这个任务交给你验收") // i18n-ignore: the supervision message is the assistant's prompt
+		s.signalHandedOverReview(t.ID, up, reviewKey(&v), "它的上级 Agent 已经结束，这个子任务交给你验收") // i18n-ignore: the supervision message is the supervisor's prompt
 	}
 	cur, _ = s.todoNow(t.ID)
 	return cur, false

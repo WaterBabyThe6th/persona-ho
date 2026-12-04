@@ -87,7 +87,7 @@ describe("requests", () => {
     expect([r.key, r.title, r.own, r.quote, r.at]).toEqual(["plan:p1", "fix it and test it", true, "", at(-2)]);
     // in the plan's order, whatever their creation
     expect(r.nodes.map((n) => [n.key, n.title, n.layer, n.state])).toEqual([["todo:f", "Fix", 1, "working"], ["todo:t", "Test", 2, "queued"]]);
-    expect(node(r, "f").agents.map((a) => [a.key, a.role])).toEqual([["mac/s1", "lead"]]);
+    expect(node(r, "f").agents.map((a) => [a.key, a.role])).toEqual([["mac/s1", "root"]]);
     expect(node(r, "f").since).toBe(Date.parse(at(1)));
     expect(active.find((x) => x.key === "todo:other")!.nodes.map((n) => n.key)).toEqual(["todo:own"]);
   });
@@ -163,7 +163,7 @@ describe("requests", () => {
     expect(done).toEqual([]);
     expect(active.map((r) => r.key)).toEqual(["todo:lead"]);
     expect(active[0].nodes[0].agents.map((a) => [a.key, a.role, a.depth, a.parent, a.ended])).toEqual([
-      ["mac/L", "lead", 0, undefined, false], ["mac/W1", "worker", 1, "mac/L", false], ["mac/W2", "worker", 1, "mac/L", true], ["mac/old", "before", 0, undefined, true],
+      ["mac/L", "root", 0, undefined, false], ["mac/W1", "child", 1, "mac/L", false], ["mac/W2", "child", 1, "mac/L", true], ["mac/old", "before", 0, undefined, true],
     ]);
   });
 
@@ -225,7 +225,7 @@ describe("requests", () => {
       expect(r.edges.map((e) => `${e.from}>${e.to}`)).toEqual(["root>todo:p", "root>todo:w"]);
       const nested = graph([t("lead"), t("w1", { from: "LEAD" }), t("w2", { from: "W1" })]).active[0].nodes[0].agents;
       expect(nested.map((a) => [a.key, a.role, a.depth, a.parent ?? ""])).toEqual([
-        ["mac/LEAD", "lead", 0, ""], ["mac/W1", "worker", 1, "mac/LEAD"], ["mac/W2", "worker", 2, "mac/W1"],
+        ["mac/LEAD", "root", 0, ""], ["mac/W1", "child", 1, "mac/LEAD"], ["mac/W2", "child", 2, "mac/W1"],
       ]);
     });
   });
@@ -514,9 +514,9 @@ describe("a piece's Agent tree", () => {
     const d: GraphData = { todos, tree, lookup: makeSessionLookup(summary), complete: makeSessionLookup(full) };
     const agents = buildGraph({ todos, plans: {}, data: d }).active[0].nodes[0].agents;
     expect(agents.map((a) => [a.key, a.role, a.depth, a.parent ?? "", a.ended])).toEqual([
-      ["mac/L", "lead", 0, "", false],
-      ["mac/W1", "worker", 1, "mac/L", false],
-      ["mac/W2", "worker", 1, "mac/L", true],
+      ["mac/L", "root", 0, "", false],
+      ["mac/W1", "child", 1, "mac/L", false],
+      ["mac/W2", "child", 1, "mac/L", true],
       ["mac/S", "spawned", 1, "mac/L", false],
       ["sub:mac/L/e1", "subagent", 1, "mac/L", true],
       ["sub:mac/L/r1", "subagent", 1, "mac/L", false],
@@ -552,7 +552,7 @@ describe("a piece's Agent tree", () => {
     ] }]);
     const agents = buildGraph({ todos, plans: {}, data: { todos, tree, lookup: makeSessionLookup([session("L")]) } }).active[0].nodes[0].agents;
     expect(agents.map((a) => [a.key, a.role, a.title, a.parent, a.state, a.ended])).toEqual([
-      ["mac/L", "lead", "agent L", undefined, "working", false],
+      ["mac/L", "root", "agent L", undefined, "working", false],
       ["sub:mac/L/a", "subagent", "Explore the API", "mac/L", "", true],
       ["sub:mac/L/b", "subagent", "Check one endpoint", "sub:mac/L/a", "working", false],
     ]);
@@ -575,6 +575,64 @@ describe("a piece's Agent tree", () => {
       "mac/L", "more 2", "sub:mac/L/run", ...ended.slice(2).map((e) => `sub:mac/L/${e.id}`),
     ]);
     expect(agentTree(n.agents.slice(0, 1))).toEqual([]);
+  });
+
+  it("nests multi-level depth 1 -> 2 -> 3 -> 4 chains via Session.parent_session_id and parent_todo_id across todos", () => {
+    const todos = [
+      todo("t1", { title: "Root task", agents: [link("A1", { source: "leader", mask_id: "arch", mask_name: "Architect" })] }),
+      todo("t2", { title: "Child task", agents: [link("A2", { source: "worker", mask_id: "fe", mask_name: "Web Frontend" })] }),
+      todo("t3", { title: "Grandchild task", agents: [link("A3", { source: "spawned" })] }),
+      todo("t4", { title: "Leaf task", agents: [link("A4", { source: "manual" })] }),
+    ];
+    const sessions = [
+      session("A1", { depth: 1, mask_id: "arch", mask_name: "Architect" }),
+      session("A2", { depth: 2, parent_todo_id: "t1", mask_id: "fe", mask_name: "Web Frontend" }),
+      session("A3", { depth: 3, parent_session_id: "A2", parent_todo_id: "t2", mask_name: "QA Reviewer" }),
+      session("A4", { depth: 4, parent_session_id: "A3", parent_todo_id: "t3" }),
+    ];
+    const g = graph(todos, sessions);
+    expect(g.active.map((r) => r.key)).toEqual(["todo:t1"]);
+    const agents = g.active[0].nodes[0].agents;
+    expect(agents.map((a) => [a.key, a.role, a.depth, a.sessionDepth, a.parent ?? "", a.maskName ?? ""])).toEqual([
+      ["mac/A1", "root", 0, 1, "", "Architect"],
+      ["mac/A2", "child", 1, 2, "mac/A1", "Web Frontend"],
+      ["mac/A3", "child", 2, 3, "mac/A2", "QA Reviewer"],
+      ["mac/A4", "child", 3, 4, "mac/A3", ""],
+    ]);
+  });
+
+  it("nests multi-level agents within one to-do via Session.parent_session_id and legacy TodoAgent.via, preserving TodoAgent.mask_name", () => {
+    const todos = [
+      todo("solo", {
+        title: "Single todo chain",
+        agents: [
+          link("R1", { source: "leader", mask_id: "m1", mask_name: "Coordinator" }),
+          link("C2", { source: "worker", via: "mac/R1", mask_id: "m2", mask_name: "Builder" }),
+          link("C3", { source: "spawned", via: "C2" }),
+        ],
+      }),
+    ];
+    const sessions = [
+      session("R1", { depth: 1 }),
+      session("C2", { depth: 2, parent_session_id: "R1" }),
+      // C3 intentionally absent from live sessions: TodoAgent.via still nests it and keeps it visible
+    ];
+    const agents = graph(todos, sessions).active[0].nodes[0].agents;
+    expect(agents.map((a) => [a.key, a.role, a.depth, a.sessionDepth, a.parent ?? "", a.maskName ?? ""])).toEqual([
+      ["mac/R1", "root", 0, 1, "", "Coordinator"],
+      ["mac/C2", "child", 1, 2, "mac/R1", "Builder"],
+      ["mac/C3", "spawned", 2, undefined, "mac/C2", ""],
+    ]);
+  });
+
+  it("handles cyclic local parent_session_id references without dropping agents", () => {
+    const todos = [todo("cyc", { agents: [link("X"), link("Y")] })];
+    const sessions = [
+      session("X", { parent_session_id: "Y" }),
+      session("Y", { parent_session_id: "X" }),
+    ];
+    const agents = graph(todos, sessions).active[0].nodes[0].agents;
+    expect(agents.map((a) => a.key).sort()).toEqual(["mac/X", "mac/Y"]);
   });
 });
 

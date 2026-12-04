@@ -209,7 +209,7 @@ func (s *Service) currentSupervisorSignal(g superviseSignal) superviseSignal {
 		return g // a send already bound to a conversation keeps its destination
 	}
 	if g.Kind != sigAsk {
-		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated && g.Kind != sigStuckEscalated {
+		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated && g.Kind != sigStuckEscalated && !(g.Kind == sigDecide && g.To != "") {
 			to := t.Supervision.Supervisor
 			if g.todoV2Wake() && s.agentSupervised(t) {
 				to = "" // the worker signal goes through leaderRoute to the assigned Agent session

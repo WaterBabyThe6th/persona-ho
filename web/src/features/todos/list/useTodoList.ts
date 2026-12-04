@@ -521,7 +521,7 @@ export function useTodoList({
     doneFoldRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: "nearest" });
   }, [doneScrollSeq]);
 
-  // open to-dos no 常驻 section lists: the hub nests a worker's to-do under its leader's Agent instead of listing it
+  // open to-dos no 常驻 section lists: the hub nests a child to-do under its parent Agent instead of listing it
   // (server/internal/assistant/direction_tree.go), so the page says how many and where to see them rather than hide them
   const directionUnlisted = useMemo(() => {
     if (grouping !== "direction" || !byDirection || serverBoard) return 0;

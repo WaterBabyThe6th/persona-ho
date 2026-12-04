@@ -1095,7 +1095,7 @@
   },
   {
     "name": "agent_supervise",
-    "description": "Main or a direction lead can adopt an Agent with no open task. A leader needs done_when. Use task_scope to revise an existing task and agent_transfer to transfer supervision.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Main or a direction lead can adopt an Agent with no open task. Use task_scope to revise an existing task and agent_transfer to transfer supervision.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1114,12 +1114,6 @@
         "title": {
           "type": "string",
           "description": "English title under 20 characters. Defaults to the Agent title."
-        },
-        "role": {
-          "type": "string",
-          "enum": [
-            "leader"
-          ]
         },
         "work_mode": {
           "type": "string",
@@ -2959,7 +2953,6 @@
             "required": [
               "title",
               "prompt",
-              "role",
               "readonly",
               "user_requested",
               "why"
@@ -3177,14 +3170,6 @@
                   "bypassPermissions"
                 ],
                 "description": "empty: default"
-              },
-              "role": {
-                "type": "string",
-                "enum": [
-                  "worker",
-                  "leader"
-                ],
-                "description": "leader starts/reviews workers"
               },
               "ultracode": {
                 "type": "boolean",

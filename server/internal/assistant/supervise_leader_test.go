@@ -229,41 +229,20 @@ func TestDigestTo(t *testing.T) {
 	}
 }
 
-// An agent handed out as a task's agent hands out no Persona tasks (task_plan, agent_start), even when it calls them
-// as an assistant conversation; the main conversation and leaders are not limited.
-func TestWorkerCannotHandOutTasks(t *testing.T) {
+// Generalized coding agents can delegate child tasks via their agent task_plan tool (up to max_depth),
+// while assistant-only tools like agent_start remain unavailable to coding agents.
+func TestTaskAgentDelegatesWithinDepthCap(t *testing.T) {
 	s, _, todo := newSupervisedService(t)
 	ctx := context.Background()
-	for _, name := range []string{"task_plan", "agent_start"} {
-		args := planArgs(true)
-		if name == "agent_start" {
-			args, _ = json.Marshal(map[string]any{"machine": "box", "cwd": "/code/app", "prompt": "再开一个"})
-		}
-		res := s.Tool(ctx, ToolCall{Name: name, MachineID: "box", SessionID: "s1", Arguments: args})
-		text := ""
-		for _, c := range res.Content {
-			text += c.Text
-		}
-		if !res.IsError || !strings.Contains(text, "does not hand out Persona tasks") || !strings.Contains(text, todo.ID) {
-			t.Fatalf("%s from the task's agent: %v %s", name, res.IsError, text)
-		}
-		// As an agent (not an assistant conversation) it has no such tool at all.
-		res = s.mcpCall(ctx, "box", "s1", name, args, false)
-		if !res.IsError {
-			t.Fatalf("%s through the agent's tools went through", name)
-		}
+	res := s.mcpCall(ctx, "box", "s1", "task_plan", workerArgs(nil), false)
+	if res.IsError || !strings.Contains(res.Content[0].Text, "beneath your task "+todo.ID) {
+		t.Fatalf("task_plan from depth-1 task agent failed: %+v", res)
 	}
-	if got := len(s.todosOf(ctx, "*")); got != 1 {
-		t.Fatalf("%d todos: the worker handed one out", got)
-	}
-	for _, self := range []string{"conv1", "lead1"} {
-		setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
-		if err := s.workerRefusal(ctx, "server", self); err != nil {
-			t.Fatalf("%s refused: %v", self, err)
-		}
-	}
-	if err := s.workerRefusal(ctx, "box", "s9"); err != nil {
-		t.Fatalf("an agent of no task refused: %v", err)
+	// agent_start remains an assistant-only tool for non-assistant MCP callers.
+	startArgs, _ := json.Marshal(map[string]any{"machine": "box", "cwd": "/code/app", "prompt": "再开一个"})
+	res = s.mcpCall(ctx, "box", "s1", "agent_start", startArgs, false)
+	if !res.IsError {
+		t.Fatalf("agent_start through coding agent tools should be refused: %+v", res)
 	}
 }
 

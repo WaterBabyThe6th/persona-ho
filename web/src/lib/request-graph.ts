@@ -10,8 +10,9 @@
 //
 // Requests come from (1) a to-do others name as their parent; (2) the to-dos of one task plan (plan_id), the root being
 // the plan's words; an open plan not started yet shows its tasks as pieces waiting for Start; (3) a to-do with neither,
-// a request of one piece. A to-do belongs to exactly one request: `part_of` wins over its plan. A worker a
-// leader's Agent handed out is drawn on the leader's piece, among its Agents, not as a request of its own.
+// a request of one piece. A to-do belongs to exactly one request: `part_of` wins over its plan. A child task an Agent
+// handed out is drawn on its parent's piece, nested under that Agent at its true recursive depth, not as a request of
+// its own.
 //
 // A request's heading is the sentence its work was filed under (the request to-do's title, the one task's title), with
 // the owner's own words quoted under it when they say something else ("Go ahead" is the owner's words, not a heading):
@@ -20,7 +21,7 @@ import { foldedState } from "./child-sessions";
 import type { DirectionAgent, DirectionTask, DirectionTree } from "./direction-tree";
 import type { PlanTask, TaskPlan } from "./feed";
 import { reviewState } from "./supervision";
-import { acceptedAtRest, interruption, isAutoDone, isCancelled, openAsk, taskNow, todoStatus, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { acceptedAtRest, interruption, isAutoDone, isCancelled, openAsk, taskNow, todoStatus, type SessionLookup, type Todo, type TodoAgent, type TodoStatus } from "./todos";
 import type { AgentState, Session, Subagent } from "./types";
 
 // ── what a piece is and where it stands ─────────────────────
@@ -41,9 +42,10 @@ export type NodeState = "queued" | "ready" | "working" | "needs_you" | "review" 
 /** Where a state sorts: what waits on the owner first, then the work going on, then what waits, the closed last. */
 const STATE_RANK: Record<NodeState, number> = { needs_you: 0, failed: 1, review: 2, working: 3, ready: 4, queued: 5, stopped: 6, done: 7, cancelled: 8 };
 
-export type AgentRole = "lead" | "worker" | "spawned" | "subagent" | "before";
+export type AgentRole = "root" | "child" | "spawned" | "subagent" | "before";
 
-/** One Agent on a piece: the one it was given to, the workers a leader handed out, what they spawned, the earlier ones. */
+/** One Agent on a piece: the piece's own root Agent(s), any recursive child Agents they handed out or spawned, their
+ *  in-session subagents, and earlier Agents on the piece. */
 export interface NodeAgent {
   key: string;
   mid: string;
@@ -53,12 +55,17 @@ export interface NodeAgent {
   title: string;
   state: AgentState | "";
   role: AgentRole;
-  /** How far down the piece's Agent tree: 0 for the piece's own Agents (and the earlier ones), 1 for what they handed
-   *  out, spawned or launched, and so on. */
+  /** Optional Agent Mask worn by this Agent (from live Session or linked TodoAgent). */
+  maskId?: string;
+  maskName?: string;
+  /** Optional wire hierarchy depth from Session.depth (1-based: 1 = top-level task Agent, 2+ = nested child). */
+  sessionDepth?: number;
+  /** How far down the piece's Agent tree: 0 for the piece's own root Agents (and the earlier ones), 1 for what they
+   *  handed out, spawned or launched, 2 for their children, and so on. */
   depth: number;
   /** The row it hangs under (a key of this list); none at depth 0. */
   parent?: string;
-  /** It finished while the piece goes on: a worker whose to-do closed, a subagent that returned, an earlier Agent. */
+  /** It finished while the piece goes on: a child Agent whose to-do closed, a subagent that returned, an earlier Agent. */
   ended: boolean;
   /** What it does now, or the last it said (one line, "" when nothing is known). */
   doing: string;
@@ -158,7 +165,7 @@ export interface GraphInput {
   data: GraphData;
 }
 
-/** What the pieces' Agents are read from: the direction tree, every to-do (a leader's workers are among them) and the rows. */
+/** What the pieces' Agents are read from: the direction tree, every to-do (child tasks are among them) and the rows. */
 export interface GraphData {
   tree: DirectionTree | null | undefined;
   todos: readonly Todo[];
@@ -177,8 +184,26 @@ const ref = (mid: string, sid: string) => `${mid}/${sid}`;
 /** Closed by the hub as done: a piece waiting for it may go on. A piece that did not start is not done. */
 export const isDoneTodo = (t: Pick<Todo, "done_at" | "start_error">) => Boolean(t.done_at) && !t.start_error;
 
-/** How deep workers of workers go at most (a leader's workers are plain workers: one level is what the hub allows). */
-const MAX_DEPTH = 4;
+/** Maximum recursion depth for nested parent-child Agent chains (cycles are also guarded by visited sets). */
+const MAX_DEPTH = 8;
+
+/** Resolves a linked Agent's parent ref ("machine/session") from live Session hierarchy or TodoAgent.via (never self). */
+function parentAgentRefOf(a: Pick<TodoAgent, "machine_id" | "session_id" | "source" | "via">, s: Session | undefined): string | undefined {
+  const self = ref(a.machine_id, a.session_id);
+  if (s?.parent_session_id) {
+    const pmid = s.parent_machine_id || s.machine_id || a.machine_id;
+    const pkey = ref(pmid, s.parent_session_id);
+    if (pkey !== self) return pkey;
+  }
+  if (a.source !== "space" && a.via) {
+    const trimmed = a.via.trim();
+    if (trimmed) {
+      const pkey = trimmed.includes("/") ? trimmed : ref(a.machine_id, trimmed);
+      if (pkey !== self) return pkey;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Where each to-do of a list is drawn, one rule for the graph's cards and the pieces' Agent trees, so every to-do is drawn
@@ -186,24 +211,34 @@ const MAX_DEPTH = 4;
  * - `pieceOf`: the request it is a piece of (a listed to-do other than itself that is no piece itself; the hub keeps one
  *   level). A piece has its own card, never a line in another piece's tree.
  * - `roots`: the to-dos some piece names: each is a request's root card.
- * - `workerOf`: the to-do whose Agent handed it out (its ledger's supervisor, else its origin), when that to-do is drawn
- *   with an Agent tree: the worker is a line in that tree. A piece, a root, and a to-do whose chain of dispatchers loops
- *   are never workers.
- * - `rootWorkerOf`: the root whose own Agent handed it out. A root's card has no Agent tree, so such a to-do is drawn
- *   as a piece of that request instead of being hidden.
+ * - `childOf` (aliased as `workerOf`): the to-do whose Agent handed it out (its ledger's supervisor, its origin, or its
+ *   Session `parent_session_id` / `parent_todo_id` / `via` link), when that to-do is drawn with an Agent tree: the child
+ *   is a nested line in that tree. A piece, a root, and a to-do whose chain of dispatchers loops are never nested children.
+ * - `rootChildOf` (aliased as `rootWorkerOf`): the root whose own Agent handed it out. A root's card has no Agent tree,
+ *   so such a to-do is drawn as a piece of that request instead of being hidden.
  */
 export interface Placement {
   pieceOf: (t: Todo) => string | undefined;
   roots: ReadonlySet<string>;
+  childOf: (t: Todo) => string | undefined;
+  rootChildOf: (t: Todo) => string | undefined;
+  /** @deprecated Alias for `childOf`, kept for backward compatibility. */
   workerOf: (t: Todo) => string | undefined;
+  /** @deprecated Alias for `rootChildOf`, kept for backward compatibility. */
   rootWorkerOf: (t: Todo) => string | undefined;
 }
 
 const placementCache = new WeakMap<readonly Todo[], Placement>();
+const placementLookupCache = new WeakMap<readonly Todo[], WeakMap<SessionLookup, Placement>>();
 
-export function placement(todos: readonly Todo[]): Placement {
-  const cached = placementCache.get(todos);
-  if (cached) return cached;
+export function placement(todos: readonly Todo[], lookup?: SessionLookup): Placement {
+  if (lookup) {
+    const cached = placementLookupCache.get(todos)?.get(lookup);
+    if (cached) return cached;
+  } else {
+    const cached = placementCache.get(todos);
+    if (cached) return cached;
+  }
   const byId = new Map(todos.map((t) => [t.id, t]));
   const pieceOf = (t: Todo) => {
     const p = t.part_of;
@@ -216,12 +251,29 @@ export function placement(todos: readonly Todo[]): Placement {
   }
   const owners = agentRefs(todos);
   // the to-do whose Agent handed `t` out, none for a piece or a root (each has a card of its own)
-  const dispatcher = (t: Todo) => {
+  const dispatcher = (t: Todo): string | undefined => {
     if (pieceOf(t) || roots.has(t.id)) return undefined;
-    const owner = owners.get(t.supervision?.supervisor || t.origin || "");
-    return owner && owner !== t.id ? owner : undefined;
+    const direct = t.supervision?.supervisor || t.origin || "";
+    if (direct) {
+      const owner = owners.get(direct);
+      if (owner && owner !== t.id) return owner;
+    }
+    const agents = t.agents ?? [];
+    const ordered = [...agents.filter((a) => !a.released_at), ...agents.filter((a) => a.released_at)];
+    for (const a of ordered) {
+      const s = lookup?.(a.machine_id, a.session_id);
+      const pRef = parentAgentRefOf(a, s);
+      if (pRef) {
+        const owner = owners.get(pRef);
+        if (owner && owner !== t.id) return owner;
+      }
+      if (s?.parent_todo_id && s.parent_todo_id !== t.id && byId.has(s.parent_todo_id)) {
+        return s.parent_todo_id;
+      }
+    }
+    return undefined;
   };
-  // a chain of dispatchers that comes back to `t`: none of them is a worker, so each keeps a card
+  // a chain of dispatchers that comes back to `t`: none of them is nested, so each keeps a card
   const loops = (t: Todo) => {
     const seen = new Set([t.id]);
     for (let d = dispatcher(t); d; d = byId.get(d) && dispatcher(byId.get(d)!)) {
@@ -230,19 +282,29 @@ export function placement(todos: readonly Todo[]): Placement {
     }
     return false;
   };
+  const childOf = (t: Todo) => {
+    const d = dispatcher(t);
+    return d && !roots.has(d) && !loops(t) ? d : undefined;
+  };
+  const rootChildOf = (t: Todo) => {
+    const d = dispatcher(t);
+    return d && roots.has(d) ? d : undefined;
+  };
   const p: Placement = {
     pieceOf,
     roots,
-    workerOf: (t) => {
-      const d = dispatcher(t);
-      return d && !roots.has(d) && !loops(t) ? d : undefined;
-    },
-    rootWorkerOf: (t) => {
-      const d = dispatcher(t);
-      return d && roots.has(d) ? d : undefined;
-    },
+    childOf,
+    rootChildOf,
+    workerOf: childOf,
+    rootWorkerOf: rootChildOf,
   };
-  placementCache.set(todos, p);
+  if (lookup) {
+    let byLookup = placementLookupCache.get(todos);
+    if (!byLookup) placementLookupCache.set(todos, (byLookup = new WeakMap()));
+    byLookup.set(lookup, p);
+  } else {
+    placementCache.set(todos, p);
+  }
   return p;
 }
 
@@ -255,14 +317,44 @@ function directionTask(tree: DirectionTree | null | undefined, todoId: string): 
   return undefined;
 }
 
-/** The to-dos a leader's Agent handed out (its workers), open and closed: their ledger names it as supervisor, or their
- *  origin is it. A closed one stays on the leader's piece, ended, while the piece goes on. */
-function workersOf(todos: readonly Todo[], mid: string, sid: string): Todo[] {
+/** The child to-dos an Agent handed out, open and closed: matched by supervision.supervisor, origin, Session
+ *  parent_session_id / parent_todo_id, or TodoAgent.via. A closed child stays on the parent's piece, ended. */
+function childTodosOf(
+  todos: readonly Todo[],
+  parentTodoId: string,
+  mid: string,
+  sid: string,
+  lookup: SessionLookup,
+  fallbackForParentTodo: boolean,
+): Todo[] {
   const r = ref(mid, sid);
-  return todos.filter((td) => td.supervision?.supervisor === r || td.origin === r);
+  return todos.filter((td) => {
+    if (td.id === parentTodoId) return false;
+    if (td.supervision?.supervisor === r || (!td.supervision?.supervisor && td.origin === r)) return true;
+    let matchesParentTodoOnly = false;
+    for (const a of td.agents ?? []) {
+      const s = lookup(a.machine_id, a.session_id);
+      const pRef = parentAgentRefOf(a, s);
+      if (pRef === r) return true;
+      if (!pRef && s?.parent_todo_id === parentTodoId) matchesParentTodoOnly = true;
+    }
+    return fallbackForParentTodo && matchesParentTodoOnly;
+  });
 }
 
-type AgentLink = { machine_id: string; session_id: string; title?: string; agent?: string; state?: string; children?: DirectionAgent[] };
+type AgentLink = {
+  machine_id: string;
+  session_id: string;
+  title?: string;
+  agent?: string;
+  state?: string;
+  source?: TodoAgent["source"];
+  via?: string;
+  mask_id?: string;
+  mask_name?: string;
+  depth?: number;
+  children?: DirectionAgent[];
+};
 
 /** The first line of what was said, trimmed. */
 const firstLine = (s: string | undefined | null) => (s ?? "").trim().split(/\r?\n/, 1)[0].trim();
@@ -279,7 +371,7 @@ export function subagentLink(sub: Pick<Subagent, "session_id"> | undefined, sid:
 }
 
 /** Which to-do had each Agent (refs "machine/session"), per to-do list: a direction tree child that is another to-do's
- *  Agent is a worker. */
+ *  Agent is a child task. */
 const ownersCache = new WeakMap<readonly Todo[], Map<string, Todo>>();
 function ownerOfAgent(todos: readonly Todo[], key: string): Todo | undefined {
   let owners = ownersCache.get(todos);
@@ -291,22 +383,41 @@ function ownerOfAgent(todos: readonly Todo[], key: string): Todo | undefined {
   return owners.get(key);
 }
 
+/** Metadata of every TodoAgent keyed by "machine/session" so DirectionTree rows preserve mask_id / mask_name. */
+const agentMetaCache = new WeakMap<readonly Todo[], Map<string, TodoAgent>>();
+function todoAgentMeta(todos: readonly Todo[], key: string): TodoAgent | undefined {
+  let meta = agentMetaCache.get(todos);
+  if (!meta) {
+    meta = new Map();
+    for (const t of todos) {
+      for (const a of t.agents ?? []) {
+        const k = ref(a.machine_id, a.session_id);
+        const prev = meta.get(k);
+        if (!prev || (!prev.mask_name && a.mask_name)) meta.set(k, a);
+      }
+    }
+    agentMetaCache.set(todos, meta);
+  }
+  return meta.get(key);
+}
+
 /**
  * Every Agent on a to-do, as a tree in reading order (each row before what hangs under it): its own (the direction tree's,
- * else the to-do's own links), and under each, first the workers it handed out (open and closed) with their own trees,
- * then the Agents it spawned, then its in-session subagents (running and ended, nested by the subagent that launched
- * each, the earliest first); the ones it had before come last. A summary row has no subagents, so they are read from the
- * complete row when there is one, and the direction tree fills in subagents the session row does not have.
+ * else the to-do's own links nested by Session.parent_session_id / TodoAgent.via), and under each, first the child tasks
+ * it handed out (open and closed) with their own recursive trees, then the Agents it spawned, then its in-session
+ * subagents (running and ended, nested by the subagent that launched each, the earliest first); the ones it had before
+ * come last. A summary row has no subagents, so they are read from the complete row when there is one, and the direction
+ * tree fills in subagents the session row does not have.
  */
 export function nodeAgents(todo: Todo, data: GraphData): NodeAgent[] {
   const out: NodeAgent[] = [];
   const seen = new Set<string>();
-  // the to-dos drawn in this tree: this one, then each worker as it is reached; a to-do is a worker line here only when
-  // its dispatcher is one of them (placement.workerOf), so a piece, or a worker drawn in another tree, is never repeated
-  const place = placement(data.todos);
+  // the to-dos drawn in this tree: this one, then each child task as it is reached; a to-do is a child line here only
+  // when its dispatcher is one of them (placement.childOf), so a piece, or a child drawn in another tree, is never repeated
+  const place = placement(data.todos, data.lookup);
   const inTree = new Set([todo.id]);
   const ours = (w: Todo) => {
-    const d = place.workerOf(w);
+    const d = place.childOf(w);
     return d !== undefined && inTree.has(d);
   };
   const subagents = (a: AgentLink, s: Session | undefined, depth: number, parent: string) => {
@@ -344,53 +455,140 @@ export function nodeAgents(todo: Todo, data: GraphData): NodeAgent[] {
     // launched by one another in a loop: at the top, so none is lost
     for (const x of [...subs].sort(order)) if (!placed.has(x.id)) emit(x, depth, parent);
   };
-  const visit = (a: AgentLink, role: AgentRole, depth: number, parent: string | undefined, ended: boolean) => {
+  const visit = (
+    a: AgentLink,
+    ownerTodoId: string,
+    role: AgentRole,
+    depth: number,
+    parent: string | undefined,
+    ended: boolean,
+    localKids: ReadonlyMap<string, TodoAgent[]>,
+    fallbackForParentTodo: boolean,
+  ) => {
     const s = data.lookup(a.machine_id, a.session_id);
     const key = ref(a.machine_id, a.session_id);
+    const meta = todoAgentMeta(data.todos, key);
     seen.add(key);
     const state = (s ? foldedState(s) : (a.state as AgentState | undefined)) || "";
+    const maskId = s?.mask_id || a.mask_id || meta?.mask_id;
+    const maskName = s?.mask_name || a.mask_name || meta?.mask_name;
+    const sessionDepth = s?.depth ?? a.depth;
     out.push({
-      key, mid: a.machine_id, agent: s?.agent || a.agent, session: s, title: s?.title || a.title || "", state, role, depth, parent, ended,
+      key, mid: a.machine_id, agent: s?.agent || a.agent, session: s, title: s?.title || a.title || "", state, role,
+      ...(maskId ? { maskId } : {}),
+      ...(maskName ? { maskName } : {}),
+      ...(sessionDepth !== undefined ? { sessionDepth } : {}),
+      depth, parent, ended,
       doing: firstLine(taskNow(s, !ended && state === "working")?.text), open: { mid: a.machine_id, sid: a.session_id },
     });
     const kids = (a.children ?? []).filter((c) => subagentId(c.session_id, a.session_id) === undefined);
-    // the workers it handed out: those the direction tree hangs under it, then those the to-dos name it for
+    // the child tasks it handed out: those the direction tree hangs under it, then those linked by supervisor / origin /
+    // parent_session_id / parent_todo_id / via
     if (depth < MAX_DEPTH) {
-      const workers: Todo[] = [];
+      const childTodos: Todo[] = [];
       for (const c of kids) {
         const owner = ownerOfAgent(data.todos, ref(c.machine_id, c.session_id));
-        if (owner && owner.id !== todo.id && ours(owner) && !workers.includes(owner)) workers.push(owner);
+        if (owner && owner.id !== todo.id && ours(owner) && !childTodos.includes(owner)) childTodos.push(owner);
       }
-      for (const w of workersOf(data.todos, a.machine_id, a.session_id)) if (w.id !== todo.id && ours(w) && !workers.includes(w)) workers.push(w);
-      for (const w of workers) {
+      for (const w of childTodosOf(data.todos, ownerTodoId, a.machine_id, a.session_id, data.lookup, fallbackForParentTodo)) {
+        if (w.id !== todo.id && ours(w) && !childTodos.includes(w)) childTodos.push(w);
+      }
+      for (const w of childTodos) {
         inTree.add(w.id);
-        on(w, "worker", depth + 1, key, Boolean(w.done_at));
+        on(w, "child", depth + 1, key, Boolean(w.done_at));
       }
-    }
-    // what it spawned; an Agent of another to-do drawn elsewhere (a piece, another tree's worker) is not repeated here
-    for (const c of kids) {
-      if (seen.has(ref(c.machine_id, c.session_id))) continue;
-      const owner = ownerOfAgent(data.todos, ref(c.machine_id, c.session_id));
-      if (owner && !inTree.has(owner.id)) continue;
-      visit(c, "spawned", depth + 1, key, false);
+      // same-todo nested children linked via Session.parent_session_id or TodoAgent.via
+      for (const localChild of localKids.get(key) ?? []) {
+        const ck = ref(localChild.machine_id, localChild.session_id);
+        if (seen.has(ck)) continue;
+        const childRole: AgentRole = localChild.source === "spawned" ? "spawned" : "child";
+        visit(localChild, ownerTodoId, childRole, depth + 1, key, ended, localKids, false);
+      }
+      // what it spawned in the direction tree; an Agent of another to-do drawn elsewhere is not repeated here
+      for (const c of kids) {
+        if (seen.has(ref(c.machine_id, c.session_id))) continue;
+        const owner = ownerOfAgent(data.todos, ref(c.machine_id, c.session_id));
+        if (owner && !inTree.has(owner.id)) continue;
+        visit(c, ownerTodoId, "spawned", depth + 1, key, false, localKids, false);
+      }
     }
     subagents(a, s, depth + 1, key);
   };
   const on = (td: Todo, role: AgentRole, depth: number, parent: string | undefined, ended: boolean) => {
     const tree = directionTask(data.tree, td.id)?.agents;
-    let list: AgentLink[] = tree?.length ? tree : (td.agents ?? []).filter((a) => !a.released_at);
-    // a closed worker's Agents may all be released: the one it had last stands for it
+    const activeTodoAgents = (td.agents ?? []).filter((a) => !a.released_at);
+    const localKids = new Map<string, TodoAgent[]>();
+    if (tree?.length) {
+      // attach any active TodoAgents nested under a tree node via parent_session_id / via that the tree didn't include
+      const treeKeys = new Set<string>();
+      const collectTreeKeys = (nodes: readonly DirectionAgent[] | undefined) => {
+        for (const n of nodes ?? []) {
+          treeKeys.add(ref(n.machine_id, n.session_id));
+          collectTreeKeys(n.children);
+        }
+      };
+      collectTreeKeys(tree);
+      const known = new Set([...treeKeys, ...activeTodoAgents.map((a) => ref(a.machine_id, a.session_id))]);
+      for (const a of activeTodoAgents) {
+        const k = ref(a.machine_id, a.session_id);
+        if (treeKeys.has(k)) continue;
+        const pRef = parentAgentRefOf(a, data.lookup(a.machine_id, a.session_id));
+        if (pRef && known.has(pRef)) {
+          localKids.set(pRef, [...(localKids.get(pRef) ?? []), a]);
+        }
+      }
+      tree.forEach((a, i) => {
+        if (!seen.has(ref(a.machine_id, a.session_id))) visit(a, td.id, role, depth, parent, ended, localKids, i === 0);
+      });
+      return;
+    }
+    let list: TodoAgent[] = activeTodoAgents;
+    // a closed child task's Agents may all be released: the one it had last stands for it
     if (!list.length && ended && td.agents?.length) list = [td.agents[td.agents.length - 1]];
-    for (const a of list) if (!seen.has(ref(a.machine_id, a.session_id))) visit(a, role, depth, parent, ended);
+    // nest same-todo Agents when Session.parent_session_id or TodoAgent.via points to another Agent on this to-do
+    const byKey = new Map(list.map((a) => [ref(a.machine_id, a.session_id), a]));
+    const localParent = new Map<string, string>();
+    for (const a of list) {
+      const k = ref(a.machine_id, a.session_id);
+      const pRef = parentAgentRefOf(a, data.lookup(a.machine_id, a.session_id));
+      if (pRef && byKey.has(pRef)) localParent.set(k, pRef);
+    }
+    // drop cyclic localParent links so no Agent is ever dropped
+    for (const k of [...localParent.keys()]) {
+      const walk = new Set([k]);
+      for (let cur = localParent.get(k); cur; cur = localParent.get(cur)) {
+        if (walk.has(cur)) {
+          localParent.delete(k);
+          break;
+        }
+        walk.add(cur);
+      }
+    }
+    const roots: TodoAgent[] = [];
+    for (const a of list) {
+      const k = ref(a.machine_id, a.session_id);
+      const pRef = localParent.get(k);
+      if (pRef) localKids.set(pRef, [...(localKids.get(pRef) ?? []), a]);
+      else roots.push(a);
+    }
+    roots.forEach((a, i) => {
+      if (!seen.has(ref(a.machine_id, a.session_id))) visit(a, td.id, role, depth, parent, ended, localKids, i === 0);
+    });
   };
-  on(todo, "lead", 0, undefined, false);
+  on(todo, "root", 0, undefined, false);
   for (const a of todo.agents ?? []) {
     if (!a.released_at || seen.has(ref(a.machine_id, a.session_id))) continue;
     const s = data.lookup(a.machine_id, a.session_id);
     seen.add(ref(a.machine_id, a.session_id));
+    const maskId = s?.mask_id || a.mask_id;
+    const maskName = s?.mask_name || a.mask_name;
     out.push({
       key: ref(a.machine_id, a.session_id), mid: a.machine_id, agent: s?.agent || a.agent, session: s, title: s?.title || a.title || "",
-      state: s ? foldedState(s) : "", role: "before", depth: 0, ended: true, doing: firstLine(s?.last_text), open: { mid: a.machine_id, sid: a.session_id },
+      state: s ? foldedState(s) : "", role: "before",
+      ...(maskId ? { maskId } : {}),
+      ...(maskName ? { maskName } : {}),
+      ...(s?.depth !== undefined ? { sessionDepth: s.depth } : {}),
+      depth: 0, ended: true, doing: firstLine(s?.last_text), open: { mid: a.machine_id, sid: a.session_id },
     });
   }
   return out;
@@ -608,7 +806,7 @@ export function lineage(req: Pick<GraphRequest, "nodes">, key: string): Set<stri
 
 // ── requests ────────────────────────────────────────────────
 
-/** The refs ("machine/session") of every Agent a to-do had, so its workers can be told from requests of their own. */
+/** The refs ("machine/session") of every Agent a to-do had, so its child tasks can be told from requests of their own. */
 function agentRefs(todos: readonly Todo[]): Map<string, string> {
   const owner = new Map<string, string>();
   for (const t of todos) for (const a of t.agents ?? []) if (!owner.has(ref(a.machine_id, a.session_id))) owner.set(ref(a.machine_id, a.session_id), t.id);
@@ -674,10 +872,10 @@ const isCancelledRequest = (r: GraphRequest) => !r.done && (r.nodes.some((n) => 
 export function buildGraph({ todos: all, plans, data }: GraphInput): Graph {
   const todos = all;
   const byId = new Map(todos.map((t) => [t.id, t]));
-  // a piece's request, or the root whose own Agent handed it out; a worker is drawn in its dispatcher's Agent tree
-  const place = placement(todos);
-  const rootOf = (t: Todo) => place.pieceOf(t) ?? place.rootWorkerOf(t) ?? t.id;
-  const isWorker = (t: Todo) => place.workerOf(t) !== undefined;
+  // a piece's request, or the root whose own Agent handed it out; a child task is drawn in its parent's Agent tree
+  const place = placement(todos, data.lookup);
+  const rootOf = (t: Todo) => place.pieceOf(t) ?? place.rootChildOf(t) ?? t.id;
+  const isChildTask = (t: Todo) => place.childOf(t) !== undefined;
 
   const groups = new Map<string, { kind: RequestKind; root?: Todo; plan?: TaskPlan; members: Todo[] }>();
   const group = (key: string, make: () => { kind: RequestKind; root?: Todo; plan?: TaskPlan }) => {
@@ -687,7 +885,7 @@ export function buildGraph({ todos: all, plans, data }: GraphInput): Graph {
   };
   const roots = place.roots;
   for (const t of todos) {
-    if (isWorker(t)) continue;
+    if (isChildTask(t)) continue;
     if (roots.has(t.id)) {
       group(`todo:${t.id}`, () => ({ kind: "parent", root: t }));
       continue;

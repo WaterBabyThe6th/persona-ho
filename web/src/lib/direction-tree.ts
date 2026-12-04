@@ -35,6 +35,11 @@ export interface DirectionAgent {
   session_id: string;
   title: string;
   agent?: string;
+  /** Optional Agent Mask metadata when reported by the hub. */
+  mask_id?: string;
+  mask_name?: string;
+  /** Optional hierarchy depth when reported by the hub. */
+  depth?: number;
   /** The session's state as session rows carry it ("" when the hub did not find the session). */
   state: string;
   children?: DirectionAgent[];

@@ -106,6 +106,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		return "", fmt.Errorf("at most 8 tasks in one plan")
 	}
 	if scope != nil {
+		callerLin := s.agentLineageForSession(scope.agent.MachineID, scope.agent.SessionID)
+		if nextDepth, maxD := callerLin.Depth+1, s.maxAgentDepth(); nextDepth > maxD {
+			return "", fmt.Errorf("agent nesting depth %d exceeds max_depth (%d): complete the work directly or report up to your supervisor", nextDepth, maxD)
+		}
 		if err := s.checkLeaderRoom(ctx, scope, len(a.Tasks)); err != nil {
 			return "", err
 		}
@@ -217,9 +221,6 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		} else {
 			t.BlockedByPR = nil
-		}
-		if modelLed && scope == nil && strings.TrimSpace(t.Role) == "" {
-			t.Role = "worker"
 		}
 		if err := t.checkRole(scope != nil); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
@@ -631,13 +632,22 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	// A plan whose words are confirmed before they leave waits for the user's "Start" on its card, whatever would start
 	// it at once; one whose words are redacted names no task in its push (policy above).
-	if scope != nil { // no card: a leader's workers start at once, as part of the task the user let start
+	if scope != nil { // no card: a parent Agent's child tasks start at once
 		started, err := s.startPlan(ctx, p.ID, nil, false)
 		if err != nil {
 			return "", err
 		}
+		callerLin := s.agentLineageForSession(scope.agent.MachineID, scope.agent.SessionID)
+		childDepth := callerLin.Depth + 1
+		parentTodo := cmp.Or(scope.task.ID, callerLin.OwnTodoID)
 		var b strings.Builder
-		fmt.Fprintf(&b, "Queued %d worker(s) beneath your task %s for dispatch:\n", len(started.Tasks), scope.task.ID)
+		if scope.task.ID != "" {
+			fmt.Fprintf(&b, "Queued %d worker(s) beneath your task %s for dispatch (depth=%d, parent_machine_id=%s, parent_session_id=%s, parent_todo_id=%s):\n",
+				len(started.Tasks), scope.task.ID, childDepth, scope.agent.MachineID, scope.agent.SessionID, parentTodo)
+		} else {
+			fmt.Fprintf(&b, "Queued %d worker(s) beneath your session %s for dispatch (depth=%d, parent_machine_id=%s, parent_session_id=%s):\n",
+				len(started.Tasks), scope.agent.SessionID, childDepth, scope.agent.MachineID, scope.agent.SessionID)
+		}
 		for _, t := range started.Tasks {
 			if t.Error != "" {
 				fmt.Fprintf(&b, "- %s on %s: dispatch failed: %s\n", t.Title, t.Machine, t.Error)
@@ -649,8 +659,8 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				fmt.Fprintf(&b, "- %s → todo %s on %s (dispatching)\n", t.Title, t.TodoID, t.Machine)
 			}
 		}
-		b.WriteString("This is not confirmation that any agent started: you are told when one fails to start. A worker that has " +
-			"report_to_supervisor reports to you in a message, and they cannot hand work on.")
+		b.WriteString("This is not confirmation that any agent started: you are told when one fails to start. A child agent that has " +
+			"report_to_supervisor reports to you in a message, and you review it with task_review.")
 		b.WriteString(dups)
 		b.WriteString(s.inboxPlanNotes(ctx, started.Tasks))
 		b.WriteString(conflictHints)
@@ -731,7 +741,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	var b strings.Builder
 	supervisor := ""
-	fmt.Fprintf(&b, "Queued %d task(s) for dispatch without asking (plan %s):\n", len(started.Tasks), started.ID)
+	fmt.Fprintf(&b, "Queued %d task(s) for dispatch without asking (plan %s, depth=1):\n", len(started.Tasks), started.ID)
 	for i, t := range started.Tasks {
 		reason := "delegated by the direction lead"
 		if orchestrates && !s.isLeader(ctx, sessionID) {
@@ -1029,23 +1039,14 @@ func planErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// checkRole requires an explicit role for every newly planned task, before anything is planned. Any conversation may
-// hand out a leader: its own reports reach the conversation that planned it. A task leader may plan only workers.
-// Stored plans do not pass through here, so their legacy empty role still means an ordinary worker.
-func (t *PlanTask) checkRole(byLeader bool) error {
-	if t.Role == "" {
-		if byLeader {
-			return errors.New(`role is required: "worker"`)
-		}
-		return errors.New(`role is required: "worker" or "leader"`)
+// checkRole validates optional legacy role values ("", "worker", "leader") for backward compatibility with older
+// clients; unknown values are rejected.
+func (t *PlanTask) checkRole(_ bool) error {
+	t.Role = strings.TrimSpace(t.Role)
+	if t.Role == "" || t.Role == "worker" || t.Role == roleLeader {
+		return nil
 	}
-	if t.Role != "worker" && t.Role != roleLeader {
-		return fmt.Errorf("role %q is not one: \"worker\" or \"leader\"", t.Role)
-	}
-	if byLeader && t.Role != "worker" {
-		return errors.New(`a task leader plans workers only: role must be "worker"`)
-	}
-	return nil
+	return fmt.Errorf("role %q is not one: \"worker\" or \"leader\"", t.Role)
 }
 
 // planPushOver: a plan card is decided anywhere (Start, Don't start, a withdrawal). Its push carried the plan's id as

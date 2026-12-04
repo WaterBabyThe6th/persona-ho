@@ -65,8 +65,8 @@ func TestAdoptTaskLeader(t *testing.T) {
 			if w.Source != sourceWorker || w.Via != task.ID || worker.Supervision.Supervisor != "box/"+c.SessionID {
 				t.Fatalf("worker: %+v", worker)
 			}
-			if res := call(w.SessionID, "task_plan", workerArgs(nil)); !res.IsError || !strings.Contains(res.Content[0].Text, "supervisor") {
-				t.Fatalf("worker delegated: %+v", res)
+			if res := call(w.SessionID, "task_plan", workerArgs(map[string]any{"title": "补登录单测", "prompt": "补齐登录单测", "done_when": []string{"单测通过"}})); res.IsError || !strings.Contains(res.Content[0].Text, "depth=3") {
+				t.Fatalf("child delegated depth 3: %+v", res)
 			}
 			review, _ := json.Marshal(map[string]string{"todo_id": worker.ID, "verdict": "cancelled"})
 			if res := call(c.SessionID, "task_review", review); res.IsError || todoNow(s, worker.ID).DoneAt == nil {

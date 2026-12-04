@@ -126,8 +126,8 @@ func TestContinuationReplacementKeepsItsTaskTools(t *testing.T) {
 		proto.Session{SessionID: worker, Agent: "codex", Launcher: "codex", Cwd: "/code/app", Status: proto.StatusWorking})
 	workerHolds := func(s *Service, when string) {
 		t.Helper()
-		refused(when+": the worker's task_plan", call(s, worker, "task_plan", string(workerArgs(nil))), "does not hand out Persona tasks")
-		refused(when+": the worker's task_review", call(s, worker, "task_review", `{"todo_id":"`+id+`","verdict":"accepted"}`), "unknown tool task_review")
+		// A child agent cannot review its parent's task, and reads only its own to-do's decisions.
+		refused(when+": the worker's task_review on parent", call(s, worker, "task_review", `{"todo_id":"`+id+`","verdict":"accepted"}`), "not one of your workers")
 		if got := answered(when+": the worker's todo_decisions", call(s, worker, "todo_decisions", `{}`), w.ID); strings.Contains(got, "iOS") {
 			t.Fatalf("%s: the worker read its leader's to-do's decisions: %q", when, got)
 		}

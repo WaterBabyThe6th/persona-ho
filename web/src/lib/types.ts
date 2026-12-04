@@ -466,6 +466,10 @@ export interface Session {
   parent_session_id?: string;
   /** Parent session's machine ID when a subagent runs on another computer (empty = same machine). */
   parent_machine_id?: string;
+  /** Nesting depth in a multi-level parent-child Agent chain (1 = top-level task Agent, 2+ = nested child). */
+  depth?: number;
+  /** Parent to-do ID when this session belongs to a child task spawned under another to-do. */
+  parent_todo_id?: string;
   root_session_id?: string;
   is_subagent?: boolean;
   /** Introduced by an agent or Persona manager rather than opened directly by the user. */

@@ -3,8 +3,8 @@
 // connectors with a hollow dot where they leave a card; dashed into a piece still queued). A piece says where it stands
 // and which Agent is on it; hovering or focusing it lights it, what it waits for and what waits for it, and dims the
 // rest. A piece with a to-do opens that to-do on the page, as a row does. A piece with more than one Agent grows its
-// Agent tree under its card (the leader, the workers it handed out, what they spawned and their subagents, ended ones
-// grey with a check), each line opening its Agent. Finished requests fold to one line each under "Done"; the pieces
+// Agent tree under its card (the root Agent, nested child Agents it handed out or spawned, and their subagents, ended
+// ones grey with a check), each line opening its Agent. Finished requests fold to one line each under "Done"; the pieces
 // still queued are listed under the graph. Everything is the hub's own data.
 import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { t } from "../i18n";
@@ -86,11 +86,18 @@ function StateTag({ node }: { node: Pick<GraphNode, "state" | "waitsStart"> }) {
   );
 }
 
-/** "Opus · High · MacBook": on what and where it runs; the mark beside it says which Agent (`named`: say it in words too). */
+/** "Opus · High · MacBook": on what and where it runs; the mark beside it says which Agent (`named`: say it in words too).
+ *  When a mask name is known and `named` is false (card footer), show the mask name ahead of the model. */
 function agentLine(a: NodeAgent, machines: Machine[], named = false): string {
   const s = a.session;
   const model = s?.model ? modelLabel(s.model) : "";
-  const who = a.subagent ? a.title || t("request-graph.subagent") : named || !model ? agentName(s?.agent ?? a.agent, s?.agent_label) : "";
+  const who = a.subagent
+    ? a.title || t("request-graph.subagent")
+    : !named && a.maskName
+      ? a.maskName
+      : named || !model
+        ? agentName(s?.agent ?? a.agent, s?.agent_label)
+        : "";
   return [who, model, s?.effort ? effortLabel(s.effort) : "", machineWithHub(a.mid, machines)].filter(Boolean).join(" · ");
 }
 
@@ -316,7 +323,7 @@ function NodeCard({ node, req, at, shared, dim, lit, selected, onHot }: {
   const { machines, now, tips, onOpenTodo } = shared;
   const line = detail(node, now);
   const current = node.agents.filter((a) => a.role !== "before");
-  const lead = current[0];
+  const primary = current[0];
   const queued = node.state === "queued";
   const grown = node.tree.length > 0;
   const headH = req.merged ? MERGED_H : CARD_H;
@@ -357,12 +364,12 @@ function NodeCard({ node, req, at, shared, dim, lit, selected, onHot }: {
         )}
       </span>
       <span className={cx("mt-1.5 line-clamp-2 max-h-8 overflow-hidden text-xs leading-4 font-medium break-words", node.state === "done" ? "text-ink-2" : "text-ink")} data-node-title="">{node.title}</span>
-      <span className="mt-auto flex h-5 min-w-0 items-center gap-1.5 text-xs leading-4 text-ink-3" data-node-agent={lead ? lead.key : ""}>
-        {lead ? (
+      <span className="mt-auto flex h-5 min-w-0 items-center gap-1.5 text-xs leading-4 text-ink-3" data-node-agent={primary ? primary.key : ""}>
+        {primary ? (
           <>
             {/* with a tree under the card, every Agent has its own line there: the head keeps the first one's mark */}
-            <Marks agents={grown ? [lead] : current} />
-            <span className="min-w-0 flex-1 truncate">{agentLine(lead, machines)}</span>
+            <Marks agents={grown ? [primary] : current} />
+            <span className="min-w-0 flex-1 truncate">{agentLine(primary, machines)}</span>
           </>
         ) : node.task ? (
           <>
@@ -417,7 +424,7 @@ const TREE_X = 10;
 const TREE_STEP = 14;
 const MARK = 16;
 const MARK_MID = 9;
-const MAX_INDENT = 3;
+const MAX_INDENT = 4;
 const indentOf = (depth: number) => TREE_X + Math.min(depth, MAX_INDENT) * TREE_STEP;
 const rowH = (r: TreeRow) => (r.kind === "more" ? TREE_MORE_H : TREE_ROW_H);
 
@@ -480,14 +487,32 @@ function AgentTree({ node, open, onFold, onOpenAgent }: { node: GraphNode; open:
   );
 }
 
+function agentRoleLabel(a: NodeAgent): string {
+  if (a.maskName) return a.maskName;
+  const key = ROLE_KEY[a.role];
+  return key ? t(key) : "";
+}
+
+function agentDepthLabel(a: NodeAgent): string {
+  const depth = a.sessionDepth !== undefined && a.sessionDepth > 0 ? a.sessionDepth : a.depth + 1;
+  if ((a.sessionDepth !== undefined && a.sessionDepth > 1) || a.depth >= 2) {
+    return t("request-graph.depth_badge", { depth });
+  }
+  return "";
+}
+
 function TreeLine({ agent: a, depth, onOpenAgent }: { agent: NodeAgent; depth: number; onOpenAgent: (mid: string, sid: string) => void }) {
   const name = (a.session && sessionTitle(a.session)) || a.title || (a.subagent ? t("request-graph.subagent") : t("request-graph.agent_untitled"));
   const state = treeState(a);
+  const badge = a.maskName || agentDepthLabel(a);
   return (
     <li className="relative" style={{ height: TREE_ROW_H }}>
       <button type="button" onClick={() => onOpenAgent(a.open.mid, a.open.sid)} style={{ paddingLeft: indentOf(depth) }}
         className="flex size-full min-w-0 items-start gap-1.5 pt-px pr-2.5 text-left text-xs leading-4 transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-        data-tree-row={a.key} data-tree-role={a.role} data-tree-depth={a.depth} data-ended={a.ended ? "" : undefined}>
+        data-tree-row={a.key} data-tree-role={a.role} data-tree-depth={a.depth}
+        data-session-depth={a.sessionDepth !== undefined ? a.sessionDepth : undefined}
+        data-tree-mask={a.maskName || undefined}
+        data-ended={a.ended ? "" : undefined}>
         <span className={cx("flex size-4 shrink-0 items-center justify-center rounded-chip bg-surface shadow-hairline", a.ended && "opacity-60")}>
           {a.subagent || a.role === "subagent" ? <Icon name="cornerDownRight" size={10} className="text-ink-3" />
             : <AgentMark {...(a.session ? sessionAgent(a.session) : { agent: a.agent })} size={10} decorative />}
@@ -495,6 +520,11 @@ function TreeLine({ agent: a, depth, onOpenAgent }: { agent: NodeAgent; depth: n
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex h-4 min-w-0 items-center gap-1.5">
             <span className={cx("min-w-0 flex-1 truncate", a.ended ? "text-ink-3" : "text-ink")}>{name}</span>
+            {badge && (
+              <span className="max-w-20 shrink-0 truncate rounded-chip bg-field px-1 text-xs leading-4 font-medium text-ink-2 tabular-nums" data-tree-badge="">
+                {badge}
+              </span>
+            )}
             {a.ended ? <Icon name="check" size={11} className="shrink-0 text-ink-3" />
               : a.state ? <span className="flex shrink-0 items-center"><StatusMark state={a.state} size="sm" label={false} /></span> : null}
           </span>
@@ -506,8 +536,8 @@ function TreeLine({ agent: a, depth, onOpenAgent }: { agent: NodeAgent; depth: n
 }
 
 const ROLE_KEY: Record<NodeAgent["role"], string> = {
-  lead: "",
-  worker: "request-graph.role_worker",
+  root: "",
+  child: "request-graph.role_child",
   spawned: "request-graph.role_spawned",
   subagent: "request-graph.subagent",
   before: "request-graph.agent_before",
@@ -556,7 +586,7 @@ function NodeTip({ node, req, machines, now }: { node: GraphNode; req: GraphRequ
                 <span className="min-w-0">
                   <span className="block break-words">{(a.session && sessionTitle(a.session)) || a.title || t("request-graph.agent_untitled")}</span>
                   <span className="block break-words text-tooltip-muted">
-                    {[ROLE_KEY[a.role] ? t(ROLE_KEY[a.role]) : "", a.ended && a.role !== "before" ? t("request-graph.agent_ended") : "", agentLine(a, machines, true)].filter(Boolean).join(" · ")}
+                    {[agentRoleLabel(a), agentDepthLabel(a), a.ended && a.role !== "before" ? t("request-graph.agent_ended") : "", agentLine(a, machines, true)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
               </li>

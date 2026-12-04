@@ -35,11 +35,14 @@ describe("helpers", () => {
     const rows = [
       row("c2", { folded_under: "p", started_at: "2026-11-12T00:05:00Z" }),
       row("c1", { folded_under: "p", started_at: "2026-11-12T00:01:00Z" }),
-      row("c3", { machine_id: "box", folded_under: "p", folded_under_machine_id: "m", started_at: "2026-11-12T00:03:00Z" }),
-      row("orphan-archived", { machine_id: "box", is_subagent: true, parent_machine_id: "m", parent_session_id: "p", started_at: "2026-11-12T00:02:00Z" }),
+      row("c3", { machine_id: "box", folded_under: "p", folded_under_machine_id: "m", depth: 2, parent_todo_id: "todo-1", mask_id: "fe", mask_name: "Web Frontend", started_at: "2026-11-12T00:03:00Z" }),
+      row("orphan-archived", { machine_id: "box", is_subagent: true, parent_machine_id: "m", parent_session_id: "p", depth: 3, parent_todo_id: "todo-2", started_at: "2026-11-12T00:02:00Z" }),
       row("x", { folded_under: "q" }),
     ];
-    expect(foldedChildren(rows, "m", "p").map((s) => s.session_id)).toEqual(["c1", "orphan-archived", "c3", "c2"]);
+    const children = foldedChildren(rows, "m", "p");
+    expect(children.map((s) => s.session_id)).toEqual(["c1", "orphan-archived", "c3", "c2"]);
+    expect(children.find((s) => s.session_id === "c3")).toMatchObject({ depth: 2, parent_todo_id: "todo-1", mask_name: "Web Frontend" });
+    expect(children.find((s) => s.session_id === "orphan-archived")).toMatchObject({ depth: 3, parent_todo_id: "todo-2" });
   });
   it("requestHome, requestHomeMachine, and requestRoute resolve cross-machine parents", () => {
     expect(requestHome({ session_id: "c", folded_under: "p" })).toBe("p");

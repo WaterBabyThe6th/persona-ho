@@ -84,7 +84,7 @@ func (s *Service) directionForTodo(ctx context.Context, t Todo) (string, *direct
 			return "", nil, false
 		}
 		lead, ok = s.uniqueLeaderSupervisorAbove(t)
-		if !ok || above.Supervision == nil || above.Supervision.Supervisor != lead {
+		if !ok {
 			return "", nil, false
 		}
 	}
@@ -109,40 +109,73 @@ func (s *Service) directionForTodo(ctx context.Context, t Todo) (string, *direct
 	return lead, d, true
 }
 
-// uniqueLeaderSupervisorAbove validates leaderAbove instead of accepting its first map-order match. Historical and
-// current leader todos may retain the same session; different conversation supervisors are ambiguous and confer no
-// direction. Repeated rows for the same conversation still describe one direction.
+// uniqueLeaderSupervisorAbove validates the ancestor chain above an agent-supervised to-do instead of accepting a
+// first map-order match. Walks arbitrary nesting depth with cycle protection across any agent source. Historical and
+// current todos may retain the same session; different supervisors at a hop are ambiguous and confer no direction.
 func (s *Service) uniqueLeaderSupervisorAbove(t Todo) (string, bool) {
 	if t.Supervision == nil {
 		return "", false
 	}
-	machine, session, ok := parseLeaderRef(t.Supervision.Supervisor)
-	if !ok {
-		return "", false
-	}
-	machine = s.canonical(machine)
-	candidate := ""
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	for _, lead := range s.todos.todos {
-		for _, a := range lead.Agents {
-			if a.MachineID != machine || a.SessionID != session || a.Source != sourceLeader {
-				continue
+	visited := map[string]bool{}
+	if t.ID != "" {
+		visited[t.ID] = true
+	}
+	cur := &t
+	for {
+		if cur == nil || cur.Supervision == nil {
+			return "", false
+		}
+		machine, session, ok := parseLeaderRef(cur.Supervision.Supervisor)
+		if !ok {
+			return "", false
+		}
+		machine = s.canonical(machine)
+		var matches []*Todo
+		for _, a := range cur.Agents {
+			if a.Via != "" && a.Via != cur.ID {
+				if pt := s.todos.todos[a.Via]; pt != nil && s.todoHasAgentLocked(pt, machine, session) {
+					matches = []*Todo{pt}
+					break
+				}
 			}
+		}
+		if len(matches) == 0 {
+			for _, lead := range s.todos.todos {
+				if lead.ID == cur.ID || !s.todoHasAgentLocked(lead, machine, session) {
+					continue
+				}
+				matches = append(matches, lead)
+			}
+		}
+		candidate := ""
+		var next *Todo
+		for _, lead := range matches {
 			if lead.Supervision == nil || lead.Supervision.Supervisor == "" {
 				continue
 			}
-			supervisor := lead.Supervision.Supervisor
-			if _, _, ref := parseLeaderRef(supervisor); ref {
+			sup := lead.Supervision.Supervisor
+			if candidate != "" && candidate != sup {
 				return "", false
 			}
-			if candidate != "" && candidate != supervisor {
-				return "", false
+			candidate = sup
+			if next == nil || lead.ID < next.ID {
+				next = lead
 			}
-			candidate = supervisor
 		}
+		if candidate == "" {
+			return "", false
+		}
+		if _, _, ref := parseLeaderRef(candidate); !ref {
+			return candidate, true
+		}
+		if next == nil || visited[next.ID] {
+			return "", false
+		}
+		visited[next.ID] = true
+		cur = next
 	}
-	return candidate, candidate != ""
 }
 
 // projectsForTask is the single ownership rule for dispatch context and worker memory: a live todo.Project wins, then
