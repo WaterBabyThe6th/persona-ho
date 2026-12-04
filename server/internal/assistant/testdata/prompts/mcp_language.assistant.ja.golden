@@ -817,6 +817,29 @@
     "work_guide_tool": true
   },
   {
+    "name": "agent_masks",
+    "description": "List or inspect configured Agent Masks (reusable role presets with launcher, model, effort, permission mode, skills, plugins and system prompt) so you can pick a mask id when starting Agents with `agent_start`, `task_plan`, or `task_spawn`. Use `op: \"list\"` (default) to list all masks or `op: \"get\"` with `id` to read one mask in full.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "list",
+            "get"
+          ],
+          "description": "Operation: list (default) returns all masks; get returns one mask by id"
+        },
+        "id": {
+          "type": "string",
+          "description": "Agent mask id (required when op is get)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
     "name": "agent_switch",
     "description": "Move a running Claude Code agent (from agents_list) to another launcher on its computer and go on with it, in one step: the agent is quit and resumed on that launcher in the same terminal, with the same conversation, and `text` is sent to it there. It is the switch the user makes from the agent's chat. Use it only when the user asked for it, for example when a subscription's usage limit stopped agents and the user wants them to go on with another provider now rather than wait for the reset; never on your own. The launcher must be one of that computer's (machines_list and agents_list show the names). The switch happens now or not at all: an agent that is working, waits for the user (a question, a permission, a plan), is starting, has background work its quit would end, or has a draft or a dialog in its input box is refused with nothing typed and nothing left waiting; tell the user why, and try again once it has stopped if they still want it. Other refusals say why too (a launcher that does not run there or is not signed in, a model the launcher's default cannot be read for: give model). Not for stopped agents (agent_send with resume), assistant conversations, read-only agents, or Codex and other agents. An agent its usage limit stopped goes on with what it was doing when `text` is left out; any other agent needs `text`. Its usage-limit continuation, if one was due, is not sent afterwards.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
@@ -942,7 +965,7 @@
   },
   {
     "name": "agent_start",
-    "description": "Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.\n\nSend to the existing Agent, or replace it using task_plan with continues. Separate work needs distinct_from (todo_id and reason).\n\nThe launcher decides the agent: Claude Code's starts Claude Code; pi or cursor (or one listed as that agent) starts pi or the Cursor CLI in a herdr pane with the model you give; agy starts the Antigravity CLI on the computer's companion when connected, else in a pane. Those three take no permission mode and no ultracode; their effort is their own.\n\nFor parallel work, worktree.branch uses the machine engine to create a visible checkout. Never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, and a branch checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (e.g. `op://vault/item/field`), never values. The owner approves before launch; values reach only this Agent on a connected computer. The receipt lists the grant status. Tell the Agent the names, never ask it to print values.\n\nGive `ultracode: true` for a large task: one that spans many files or needs checking from several angles (design, tests, review). Claude Code then runs every substantial step as a multi-agent workflow: slower and costlier: off for small work. Do not write the word \"ultracode\" into the prompt instead. Claude Code 2.1.284+ on a current node only; otherwise it starts without it and the answer says so. Once Claude Code confirms it, agents_list shows `ultracode=on`. In a conversation an organization policy keeps read-only, the call is refused with its reason: do not retry.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。\n\n`wait_seconds` observes up to 50 seconds after dispatch, appending `Inline observation` JSON: `completed`(this input's `reply`), `question`(pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. Observation never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out rather than return an unrelated reply.",
+    "description": "Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.\n\nSend to the existing Agent, or replace it using task_plan with continues. Separate work needs distinct_from (todo_id and reason).\n\nThe launcher decides the agent: Claude Code's starts Claude Code; pi or cursor (or one listed as that agent) starts pi or the Cursor CLI in a herdr pane with the model you give; agy starts the Antigravity CLI on the computer's companion when connected, else in a pane. Those three take no permission mode and no ultracode; their effort is their own.\n\nFor parallel work, worktree.branch uses the machine engine to create a visible checkout. Never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, and a branch checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (e.g. `op://vault/item/field`), never values. The owner approves before launch; values reach only this Agent on a connected computer. The receipt lists the grant status. Tell the Agent the names, never ask it to print values.\n\nGive `ultracode: true` for a large task: one that spans many files or needs checking from several angles (design, tests, review). Claude Code then runs every substantial step as a multi-agent workflow: slower and costlier: off for small work. Do not write \"ultracode\" in the prompt. Claude Code 2.1.284+ on a current node only (otherwise starts without it). Once confirmed, agents_list shows `ultracode=on`. Organization read-only refusals must not be retried.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。\n\n`wait_seconds` observes up to 50 seconds after dispatch, appending `Inline observation` JSON: `completed`(this input's `reply`), `question`(pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. Observation never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out rather than return an unrelated reply.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -999,7 +1022,7 @@
           "items": {
             "type": "string"
           },
-          "description": "absolute paths of pictures/files the user gave in this conversation (Claude Code path or app attachment); copied to the agent, appended to its message with mentions updated; others refused"
+          "description": "absolute paths of user-provided pictures/files in this conversation; copied to the agent and appended with updated mentions; others refused"
         },
         "launcher": {
           "type": "string",
@@ -1034,6 +1057,10 @@
           "type": "string",
           "description": "Agent preset from the 模型档位 line, by kind of work (old names work); picked before approval, shown on the card; explicit launcher/model/effort/speed overrides"
         },
+        "mask": {
+          "type": "string",
+          "description": "agent mask id (from agent_masks); explicit options override it"
+        },
         "host": {
           "type": "string",
           "description": "agy (Antigravity companion) or an enabled engine"
@@ -1060,7 +1087,7 @@
         },
         "model": {
           "type": "string",
-          "description": "Explicit model id or alias the agent takes; omit for the tier or purpose default."
+          "description": "Explicit model id/alias; omit for tier/purpose default."
         }
       }
     },
@@ -2907,7 +2934,7 @@
   },
   {
     "name": "task_plan",
-    "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders/events aren't tasks. Writable tasks need done_when; read-only ones need goal. Edits need readonly=false + write permission. Respect org read-only refusals; only the owner closes terminals on acceptance. An explicit repository URL or path takes precedence. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Use task_retry for failed starts. Field rules (placement, leads, overlap, continues, workspace, readonly launchers): persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3319,7 +3346,11 @@
               },
               "tier": {
                 "type": "string",
-                "description": "preset from 模型档位; launcher/model/effort/speed override it"
+                "description": "模型档位 preset; explicit fields override"
+              },
+              "mask": {
+                "type": "string",
+                "description": "agent mask id"
               },
               "speed": {
                 "type": "string",
@@ -3328,7 +3359,7 @@
                   "fast",
                   "ultrafast"
                 ],
-                "description": "new-start speed; standard default; Codex fast/ultrafast, Claude Code fast"
+                "description": "start speed; Codex fast/ultrafast, Claude fast"
               },
               "effort": {
                 "type": "string",

@@ -1226,6 +1226,12 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			return err
 		}
 		go s.StartEnded(context.WithoutCancel(ctx), p)
+	case assistantwire.EventSessionMaskRecorded:
+		var p assistantwire.SessionMaskRecorded
+		if err := decode(&p); err != nil {
+			return err
+		}
+		go s.recordSessionMask(context.WithoutCancel(ctx), p.MachineID.String(), p.SessionID.String(), string(p.MaskID), p.MaskName)
 	case assistantwire.EventAgentTabNameStarted:
 		var p assistantwire.AgentTabNameStart
 		if err := decode(&p); err != nil {

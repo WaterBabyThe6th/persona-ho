@@ -235,6 +235,8 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "agents", group: t("settings.keep_seen_unread"), hint: t("settings.keep_seen_unread_hint"), anchor: "agents-keep-seen-unread" },
   { tab: "agents", group: t("settings.hide_agent_introduced_unread"), hint: t("settings.hide_agent_introduced_unread_hint"), anchor: "quiet-agent-introduced-unread" },
   { tab: "agents", group: t("herdr-sessions.title"), hint: t("herdr-sessions.footer"), anchor: "settings-herdr-sessions" },
+  { tab: "agents", group: t("agent-masks.masks_title"), hint: t("agent-masks.masks_footer"), anchor: "agent-masks" },
+  { tab: "agents", group: t("agent-masks.skills_title"), hint: t("agent-masks.skills_footer"), anchor: "agent-skills" },
   { tab: "hub", group: t("workspace-board.setting_label"), anchor: "workflow-board" },
   { tab: "hub", group: t("settings-hubsettings.mirrors"), hint: words(t("settings-hubsettings.registry_mirror"), t("settings-hubsettings.catalog_mirror")), anchor: "mirrors" },
   // Devices: the list (each with its own token, revoked there) and pairing a new one

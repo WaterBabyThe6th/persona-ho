@@ -286,13 +286,15 @@ func startsWithAny(s string, prefixes []string) bool {
 // (docs/server/launcher-health.md). Launcher is the one the start ran ("" : claude); Error and Code, Data are the
 // node's answer when it failed (its rpc.Error's code and data, when it had them).
 type StartEnded struct {
-	MachineID string          `json:"machine_id"`
-	SessionID string          `json:"session_id,omitempty"`
-	Launcher  string          `json:"launcher,omitempty"`
-	OK        bool            `json:"ok"`
-	Error     string          `json:"error,omitempty"`
-	Code      string          `json:"code,omitempty"`
-	Data      json.RawMessage `json:"data,omitempty"`
+	MachineID string            `json:"machine_id"`
+	SessionID string            `json:"session_id,omitempty"`
+	Launcher  string            `json:"launcher,omitempty"`
+	OK        bool              `json:"ok"`
+	Error     string            `json:"error,omitempty"`
+	Code      string            `json:"code,omitempty"`
+	Data      json.RawMessage   `json:"data,omitempty"`
+	MaskID    proto.AgentMaskID `json:"mask_id,omitempty"`
+	MaskName  string            `json:"mask_name,omitempty"`
 }
 
 // ConversationSent is session.assistant_sent's params: an app's message the hub sent to the assistant's conversation

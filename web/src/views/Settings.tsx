@@ -47,6 +47,7 @@ import { ChannelAliasNote, ChannelAliasPill, launcherWriteFailed } from "./setti
 import { HiddenAgentDirs } from "./settings/HiddenAgentDirs";
 import { HerdrSessions } from "./settings/HerdrSessions";
 import { AgentSettings } from "./settings/AgentSettings";
+import { AgentMasksSettings } from "./settings/AgentMasksSettings";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
 import { StartPageGroup } from "./settings/StartPage";
 import { AgentsDisplayRow } from "./settings/AgentsDisplayRow";
@@ -677,6 +678,9 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   <Group title={t("settings.agent_preferences")} anchor="agents-display"><AgentsDisplayRow /></Group>
                   <HiddenAgentDirs />
                   <HerdrSessions />
+                </SettingsChapter>
+                <SettingsChapter id="agents-masks" title={t("agent-masks.chapter_title")}>
+                  <AgentMasksSettings />
                 </SettingsChapter>
                 <AgentSections section={section} />
               </>}

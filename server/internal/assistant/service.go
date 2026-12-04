@@ -109,6 +109,7 @@ type Service struct {
 
 	toolVisibility   toolVisibilityBook
 	blockerReconcile todoBlockerReconciler
+	masks            agentMaskBook
 	// modules are the feature modules loaded (modules.go); nil, none.
 	modules *kernel.Kernel
 	// moduleSwitch is the same list as the provider seams read it (moduleswitch): recording's and Lark's layers.
@@ -673,6 +674,7 @@ func New(o Options) *Service {
 	s.handleTask(assistantwire.RouteTaskQuiet, s.putTaskQuiet)
 	s.taskLinkRoutes()
 	s.agentRoutes()
+	s.agentMaskRoutes()
 	s.sessionReviewRoutes()
 	s.workspaceBoardRoutes()
 	s.navigationRoutes() // navigation.go: the page the apps open on

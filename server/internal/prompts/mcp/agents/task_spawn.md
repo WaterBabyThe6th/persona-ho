@@ -11,6 +11,10 @@ Start a separate coding Agent for part of your current supervised task, on your 
     "prompt": {
       "type": "string",
       "description": "Self-contained assignment within the current task; include what evidence to return"
+    },
+    "mask": {
+      "type": "string",
+      "description": "Optional agent mask id (from agent_masks) to configure launcher, model, effort, instructions and skills; a read-only parent still stays read-only"
     }
   },
   "required": ["title", "prompt"],

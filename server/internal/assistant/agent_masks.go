@@ -1,0 +1,742 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+const (
+	maxAgentMaskNameLen         = 120
+	maxAgentMaskDescriptionLen  = 1000
+	maxAgentSkillContentBytes   = 262144
+	maxAgentMaskSystemPromptLen = 65536
+)
+
+var agentMaskSlugRe = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+var errAgentMaskValidation = errors.New("invalid agent mask or skill")
+
+type agentMaskStore interface {
+	ListAgentSkills(ctx context.Context) ([]db.AgentSkill, error)
+	GetAgentSkill(ctx context.Context, id string) (db.AgentSkill, error)
+	CreateAgentSkill(ctx context.Context, s db.AgentSkill) (db.AgentSkill, error)
+	UpdateAgentSkill(ctx context.Context, s db.AgentSkill) (db.AgentSkill, error)
+	DeleteAgentSkill(ctx context.Context, id string) error
+
+	ListAgentMasks(ctx context.Context) ([]db.AgentMask, error)
+	GetAgentMask(ctx context.Context, id string) (db.AgentMask, error)
+	CreateAgentMask(ctx context.Context, m db.AgentMask) (db.AgentMask, error)
+	UpdateAgentMask(ctx context.Context, m db.AgentMask) (db.AgentMask, error)
+	DeleteAgentMask(ctx context.Context, id string) error
+
+	UpsertSessionMask(ctx context.Context, m db.SessionMask) error
+	GetSessionMask(ctx context.Context, machineID, sessionID string) (db.SessionMask, error)
+	ListSessionMasks(ctx context.Context) ([]db.SessionMask, error)
+}
+
+var _ agentMaskStore = (*db.DB)(nil)
+
+func (s *Service) agentMaskDB() agentMaskStore {
+	st, _ := s.store().(agentMaskStore)
+	return st
+}
+
+// agentMaskBook holds the in-memory fallback store (when no database is attached, e.g. unit tests)
+// and the hot-path session mask cache used to decorate live session inventories.
+type agentMaskBook struct {
+	mu                 sync.RWMutex
+	skills             map[string]db.AgentSkill
+	masks              map[string]db.AgentMask
+	sessionMasks       map[[2]string]db.SessionMask
+	sessionMasksLoaded bool
+}
+
+func validationError(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{errAgentMaskValidation}, args...)...)
+}
+
+func normalizeStringList(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+func validAgentMaskEffort(effort string) bool {
+	if effort == "" || effort == "auto" {
+		return true
+	}
+	return slices.Contains(proto.EffortLevels, effort) || slices.Contains(proto.CodexEffortLevels, effort)
+}
+
+func slugBaseFromName(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			dash = false
+			b.WriteRune(r)
+		case r == '_' || r == '-' || r == ' ' || r == '/' || r == '.':
+			dash = true
+		}
+		if b.Len() >= 54 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-_")
+	if slug == "" || !agentMaskSlugRe.MatchString(slug) {
+		return "item-" + randomHex(4)
+	}
+	return slug
+}
+
+func generateUniqueSlug(name string, exists func(string) bool) string {
+	base := slugBaseFromName(name)
+	if !exists(base) {
+		return base
+	}
+	for i := 2; i < 1000; i++ {
+		cand := fmt.Sprintf("%s-%d", base, i)
+		if len(cand) > 64 {
+			cand = fmt.Sprintf("%s-%d", base[:64-len(fmt.Sprintf("-%d", i))], i)
+		}
+		if !exists(cand) {
+			return cand
+		}
+	}
+	prefix := base
+	if len(prefix) > 55 {
+		prefix = prefix[:55]
+	}
+	return prefix + "-" + randomHex(4)
+}
+
+func validateAgentSkill(in db.AgentSkill, requireID bool) (db.AgentSkill, error) {
+	in.ID = strings.TrimSpace(in.ID)
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	in.Source = strings.TrimSpace(in.Source)
+	if in.Source == "" {
+		in.Source = "managed"
+	}
+	in.Tags = normalizeStringList(in.Tags)
+	if requireID && in.ID == "" {
+		return db.AgentSkill{}, validationError("id is required")
+	}
+	if in.ID != "" && !agentMaskSlugRe.MatchString(in.ID) {
+		return db.AgentSkill{}, validationError("id must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+	}
+	if in.Name == "" {
+		return db.AgentSkill{}, validationError("name is required")
+	}
+	if utf8.RuneCountInString(in.Name) > maxAgentMaskNameLen {
+		return db.AgentSkill{}, validationError("name must be at most %d characters", maxAgentMaskNameLen)
+	}
+	if utf8.RuneCountInString(in.Description) > maxAgentMaskDescriptionLen {
+		return db.AgentSkill{}, validationError("description must be at most %d characters", maxAgentMaskDescriptionLen)
+	}
+	if len(in.Content) > maxAgentSkillContentBytes {
+		return db.AgentSkill{}, validationError("content must be at most %d bytes", maxAgentSkillContentBytes)
+	}
+	return in, nil
+}
+
+func validateAgentMask(in db.AgentMask, requireID bool) (db.AgentMask, error) {
+	in.ID = strings.TrimSpace(in.ID)
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	in.Icon = strings.TrimSpace(in.Icon)
+	in.Color = strings.TrimSpace(in.Color)
+	in.Launcher = strings.TrimSpace(in.Launcher)
+	in.Model = strings.TrimSpace(in.Model)
+	in.Effort = strings.TrimSpace(in.Effort)
+	in.PermissionMode = strings.TrimSpace(in.PermissionMode)
+	in.Skills = normalizeStringList(in.Skills)
+	in.Plugins = normalizeStringList(in.Plugins)
+	if requireID && in.ID == "" {
+		return db.AgentMask{}, validationError("id is required")
+	}
+	if in.ID != "" && !agentMaskSlugRe.MatchString(in.ID) {
+		return db.AgentMask{}, validationError("id must match ^[a-z0-9][a-z0-9_-]{0,63}$")
+	}
+	if in.Name == "" {
+		return db.AgentMask{}, validationError("name is required")
+	}
+	if utf8.RuneCountInString(in.Name) > maxAgentMaskNameLen {
+		return db.AgentMask{}, validationError("name must be at most %d characters", maxAgentMaskNameLen)
+	}
+	if utf8.RuneCountInString(in.Description) > maxAgentMaskDescriptionLen {
+		return db.AgentMask{}, validationError("description must be at most %d characters", maxAgentMaskDescriptionLen)
+	}
+	if len(in.SystemPrompt) > maxAgentMaskSystemPromptLen {
+		return db.AgentMask{}, validationError("system_prompt must be at most %d bytes", maxAgentMaskSystemPromptLen)
+	}
+	if in.PermissionMode != "" && !slices.Contains(proto.PermissionModes, in.PermissionMode) {
+		return db.AgentMask{}, validationError("invalid permission_mode %q", in.PermissionMode)
+	}
+	if !validAgentMaskEffort(in.Effort) {
+		return db.AgentMask{}, validationError("invalid effort %q", in.Effort)
+	}
+	return in, nil
+}
+
+func cloneAgentSkill(s db.AgentSkill) db.AgentSkill {
+	s.Tags = slices.Clone(s.Tags)
+	if s.Tags == nil {
+		s.Tags = []string{}
+	}
+	return s
+}
+
+func cloneAgentMask(m db.AgentMask) db.AgentMask {
+	m.Skills = slices.Clone(m.Skills)
+	if m.Skills == nil {
+		m.Skills = []string{}
+	}
+	m.Plugins = slices.Clone(m.Plugins)
+	if m.Plugins == nil {
+		m.Plugins = []string{}
+	}
+	return m
+}
+
+func (s *Service) listAgentSkills(ctx context.Context) ([]db.AgentSkill, error) {
+	if st := s.agentMaskDB(); st != nil {
+		list, err := st.ListAgentSkills(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			return []db.AgentSkill{}, nil
+		}
+		return list, nil
+	}
+	b := &s.masks
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]db.AgentSkill, 0, len(b.skills))
+	for _, item := range b.skills {
+		out = append(out, cloneAgentSkill(item))
+	}
+	slices.SortFunc(out, func(a, c db.AgentSkill) int {
+		if !a.UpdatedAt.Equal(c.UpdatedAt) {
+			if a.UpdatedAt.After(c.UpdatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, c.ID)
+	})
+	return out, nil
+}
+
+func (s *Service) getAgentSkill(ctx context.Context, id string) (db.AgentSkill, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return db.AgentSkill{}, db.ErrNotFound
+	}
+	if st := s.agentMaskDB(); st != nil {
+		return st.GetAgentSkill(ctx, id)
+	}
+	b := &s.masks
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	item, ok := b.skills[id]
+	if !ok {
+		return db.AgentSkill{}, db.ErrNotFound
+	}
+	return cloneAgentSkill(item), nil
+}
+
+func (s *Service) createAgentSkill(ctx context.Context, in db.AgentSkill) (db.AgentSkill, error) {
+	explicitID := strings.TrimSpace(in.ID) != ""
+	clean, err := validateAgentSkill(in, false)
+	if err != nil {
+		return db.AgentSkill{}, err
+	}
+	now := time.Now().UTC()
+	clean.CreatedAt = now
+	clean.UpdatedAt = now
+	if st := s.agentMaskDB(); st != nil {
+		if !explicitID {
+			existing, err := st.ListAgentSkills(ctx)
+			if err != nil {
+				return db.AgentSkill{}, err
+			}
+			taken := make(map[string]bool, len(existing))
+			for _, item := range existing {
+				taken[item.ID] = true
+			}
+			clean.ID = generateUniqueSlug(clean.Name, func(id string) bool { return taken[id] })
+		}
+		return st.CreateAgentSkill(ctx, clean)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.skills == nil {
+		b.skills = map[string]db.AgentSkill{}
+	}
+	if explicitID {
+		if _, exists := b.skills[clean.ID]; exists {
+			return db.AgentSkill{}, db.ErrConflict
+		}
+	} else {
+		clean.ID = generateUniqueSlug(clean.Name, func(id string) bool {
+			_, ok := b.skills[id]
+			return ok
+		})
+	}
+	b.skills[clean.ID] = cloneAgentSkill(clean)
+	return cloneAgentSkill(clean), nil
+}
+
+func (s *Service) updateAgentSkill(ctx context.Context, id string, in db.AgentSkill) (db.AgentSkill, error) {
+	in.ID = strings.TrimSpace(id)
+	clean, err := validateAgentSkill(in, true)
+	if err != nil {
+		return db.AgentSkill{}, err
+	}
+	clean.UpdatedAt = time.Now().UTC()
+	if st := s.agentMaskDB(); st != nil {
+		return st.UpdateAgentSkill(ctx, clean)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	prev, ok := b.skills[clean.ID]
+	if !ok {
+		return db.AgentSkill{}, db.ErrNotFound
+	}
+	clean.CreatedAt = prev.CreatedAt
+	b.skills[clean.ID] = cloneAgentSkill(clean)
+	return cloneAgentSkill(clean), nil
+}
+
+func (s *Service) deleteAgentSkill(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return db.ErrNotFound
+	}
+	if st := s.agentMaskDB(); st != nil {
+		return st.DeleteAgentSkill(ctx, id)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.skills[id]; !ok {
+		return db.ErrNotFound
+	}
+	delete(b.skills, id)
+	return nil
+}
+
+func (s *Service) listAgentMasks(ctx context.Context) ([]db.AgentMask, error) {
+	if st := s.agentMaskDB(); st != nil {
+		list, err := st.ListAgentMasks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if list == nil {
+			return []db.AgentMask{}, nil
+		}
+		return list, nil
+	}
+	b := &s.masks
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]db.AgentMask, 0, len(b.masks))
+	for _, item := range b.masks {
+		out = append(out, cloneAgentMask(item))
+	}
+	slices.SortFunc(out, func(a, c db.AgentMask) int {
+		if !a.UpdatedAt.Equal(c.UpdatedAt) {
+			if a.UpdatedAt.After(c.UpdatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.ID, c.ID)
+	})
+	return out, nil
+}
+
+func (s *Service) getAgentMask(ctx context.Context, id string) (db.AgentMask, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return db.AgentMask{}, db.ErrNotFound
+	}
+	if st := s.agentMaskDB(); st != nil {
+		return st.GetAgentMask(ctx, id)
+	}
+	b := &s.masks
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	item, ok := b.masks[id]
+	if !ok {
+		return db.AgentMask{}, db.ErrNotFound
+	}
+	return cloneAgentMask(item), nil
+}
+
+func (s *Service) createAgentMask(ctx context.Context, in db.AgentMask) (db.AgentMask, error) {
+	explicitID := strings.TrimSpace(in.ID) != ""
+	clean, err := validateAgentMask(in, false)
+	if err != nil {
+		return db.AgentMask{}, err
+	}
+	now := time.Now().UTC()
+	clean.CreatedAt = now
+	clean.UpdatedAt = now
+	if st := s.agentMaskDB(); st != nil {
+		if !explicitID {
+			existing, err := st.ListAgentMasks(ctx)
+			if err != nil {
+				return db.AgentMask{}, err
+			}
+			taken := make(map[string]bool, len(existing))
+			for _, item := range existing {
+				taken[item.ID] = true
+			}
+			clean.ID = generateUniqueSlug(clean.Name, func(id string) bool { return taken[id] })
+		}
+		return st.CreateAgentMask(ctx, clean)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.masks == nil {
+		b.masks = map[string]db.AgentMask{}
+	}
+	if explicitID {
+		if _, exists := b.masks[clean.ID]; exists {
+			return db.AgentMask{}, db.ErrConflict
+		}
+	} else {
+		clean.ID = generateUniqueSlug(clean.Name, func(id string) bool {
+			_, ok := b.masks[id]
+			return ok
+		})
+	}
+	b.masks[clean.ID] = cloneAgentMask(clean)
+	return cloneAgentMask(clean), nil
+}
+
+func (s *Service) updateAgentMask(ctx context.Context, id string, in db.AgentMask) (db.AgentMask, error) {
+	in.ID = strings.TrimSpace(id)
+	clean, err := validateAgentMask(in, true)
+	if err != nil {
+		return db.AgentMask{}, err
+	}
+	clean.UpdatedAt = time.Now().UTC()
+	if st := s.agentMaskDB(); st != nil {
+		return st.UpdateAgentMask(ctx, clean)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	prev, ok := b.masks[clean.ID]
+	if !ok {
+		return db.AgentMask{}, db.ErrNotFound
+	}
+	clean.CreatedAt = prev.CreatedAt
+	b.masks[clean.ID] = cloneAgentMask(clean)
+	return cloneAgentMask(clean), nil
+}
+
+func (s *Service) deleteAgentMask(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return db.ErrNotFound
+	}
+	if st := s.agentMaskDB(); st != nil {
+		return st.DeleteAgentMask(ctx, id)
+	}
+	b := &s.masks
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.masks[id]; !ok {
+		return db.ErrNotFound
+	}
+	delete(b.masks, id)
+	return nil
+}
+
+// ensureSessionMasksLoaded populates the hot-path session mask cache from Postgres once.
+func (s *Service) ensureSessionMasksLoaded(ctx context.Context) {
+	b := &s.masks
+	b.mu.RLock()
+	loaded := b.sessionMasksLoaded
+	b.mu.RUnlock()
+	if loaded {
+		return
+	}
+	st := s.agentMaskDB()
+	if st == nil {
+		b.mu.Lock()
+		b.sessionMasksLoaded = true
+		b.mu.Unlock()
+		return
+	}
+	rows, err := st.ListSessionMasks(ctx)
+	if err != nil {
+		s.logf("agent masks: load session_masks: %v", err)
+		return
+	}
+	b.mu.Lock()
+	if !b.sessionMasksLoaded {
+		if b.sessionMasks == nil {
+			b.sessionMasks = make(map[[2]string]db.SessionMask, len(rows))
+		}
+		for _, row := range rows {
+			key := [2]string{row.MachineID, row.SessionID}
+			if _, exists := b.sessionMasks[key]; !exists {
+				b.sessionMasks[key] = row
+			}
+		}
+		b.sessionMasksLoaded = true
+	}
+	b.mu.Unlock()
+}
+
+// recordSessionMask persists the mask metadata for a session and updates the in-memory hot-path cache.
+func (s *Service) recordSessionMask(ctx context.Context, machineID, sessionID, maskID, maskName string) {
+	machineID = s.canonical(strings.TrimSpace(machineID))
+	sessionID = strings.TrimSpace(sessionID)
+	maskID = strings.TrimSpace(maskID)
+	maskName = strings.TrimSpace(maskName)
+	if machineID == "" || sessionID == "" || maskID == "" {
+		return
+	}
+	row := db.SessionMask{
+		MachineID: machineID,
+		SessionID: sessionID,
+		MaskID:    maskID,
+		MaskName:  maskName,
+		UpdatedAt: time.Now().UTC(),
+	}
+	b := &s.masks
+	b.mu.Lock()
+	if b.sessionMasks == nil {
+		b.sessionMasks = map[[2]string]db.SessionMask{}
+	}
+	b.sessionMasks[[2]string{machineID, sessionID}] = row
+	b.mu.Unlock()
+	if st := s.agentMaskDB(); st != nil {
+		if err := st.UpsertSessionMask(ctx, row); err != nil {
+			s.logf("agent masks: upsert session_masks %s/%s: %v", machineID, short(sessionID), err)
+		}
+	}
+	if s.fleetOn() {
+		go s.publishSessions(machineID)
+	}
+}
+
+// sessionMask returns the cached mask identity for machineID/sessionID without touching the database.
+func (s *Service) sessionMask(machineID, sessionID string) (maskID, maskName string) {
+	if machineID == "" || sessionID == "" {
+		return "", ""
+	}
+	b := &s.masks
+	b.mu.RLock()
+	row, ok := b.sessionMasks[[2]string{machineID, sessionID}]
+	b.mu.RUnlock()
+	if !ok {
+		return "", ""
+	}
+	return row.MaskID, row.MaskName
+}
+
+// decorateSessionMasks stamps cached mask metadata onto each listed session row without blocking on DB.
+func (s *Service) decorateSessionMasks(machine string, list []proto.Session) {
+	b := &s.masks
+	b.mu.RLock()
+	if len(b.sessionMasks) == 0 {
+		b.mu.RUnlock()
+		return
+	}
+	for i := range list {
+		if row, ok := b.sessionMasks[[2]string{machine, list[i].SessionID}]; ok && row.MaskID != "" {
+			list[i].SetMask(row.MaskID, row.MaskName)
+		}
+	}
+	b.mu.RUnlock()
+}
+
+// resolveMaskForStart resolves maskID and renders its structured <agent_mask> context block.
+// Returns zero values and nil error when maskID is empty.
+func (s *Service) resolveMaskForStart(ctx context.Context, maskID string) (db.AgentMask, string, error) {
+	maskID = strings.TrimSpace(maskID)
+	if maskID == "" {
+		return db.AgentMask{}, "", nil
+	}
+	mask, err := s.getAgentMask(ctx, maskID)
+	if errors.Is(err, db.ErrNotFound) {
+		return db.AgentMask{}, "", fmt.Errorf("unknown agent mask %q", maskID)
+	}
+	if err != nil {
+		return db.AgentMask{}, "", err
+	}
+	skills := make([]prompts.AgentMaskSkill, 0, len(mask.Skills))
+	for _, slug := range mask.Skills {
+		slug = strings.TrimSpace(slug)
+		if slug == "" {
+			continue
+		}
+		sk, err := s.getAgentSkill(ctx, slug)
+		if err == nil {
+			skills = append(skills, prompts.AgentMaskSkill{
+				ID:          sk.ID,
+				Name:        sk.Name,
+				Description: sk.Description,
+				Content:     sk.Content,
+				Source:      "managed",
+			})
+			continue
+		}
+		if errors.Is(err, db.ErrNotFound) {
+			skills = append(skills, prompts.AgentMaskSkill{
+				ID:     slug,
+				Source: "filesystem",
+			})
+			continue
+		}
+		return db.AgentMask{}, "", err
+	}
+	rendered := prompts.RenderAgentMaskContext(prompts.AgentMaskContext{
+		ID:           mask.ID,
+		Name:         mask.Name,
+		SystemPrompt: mask.SystemPrompt,
+		Skills:       skills,
+		Plugins:      mask.Plugins,
+	})
+	return mask, rendered, nil
+}
+
+// applyMaskToStart applies mask defaults using strict precedence: explicit > mask > tier / profile / system default.
+// explicitLauncher is the caller's original launcher before mask defaults are applied.
+func applyMaskToStart(mask db.AgentMask, explicitLauncher string, launcher, model, effort, permissionMode *string) {
+	if mask.ID == "" {
+		return
+	}
+	explicitLauncher = strings.TrimSpace(explicitLauncher)
+	if launcher != nil && strings.TrimSpace(*launcher) == "" && mask.Launcher != "" {
+		*launcher = mask.Launcher
+	}
+	if model != nil && strings.TrimSpace(*model) == "" && mask.Model != "" {
+		if explicitLauncher == "" || explicitLauncher == mask.Launcher || mask.Launcher == "" {
+			*model = mask.Model
+		}
+	}
+	if effort != nil && strings.TrimSpace(*effort) == "" && mask.Effort != "" {
+		*effort = mask.Effort
+	}
+	if permissionMode != nil && strings.TrimSpace(*permissionMode) == "" {
+		if mask.PermissionMode != "" {
+			*permissionMode = mask.PermissionMode
+		} else if mask.Readonly {
+			*permissionMode = "plan"
+		}
+	}
+}
+
+// injectMaskContext injects rendered mask context cleanly into params["task_instructions"] (prepending if already set).
+// When supportsTaskInstructions is false (older node), falls back to appending to params["prompt"].
+func injectMaskContext(params map[string]any, block string, supportsTaskInstructions bool) {
+	block = strings.TrimSpace(block)
+	if block == "" || params == nil {
+		return
+	}
+	if supportsTaskInstructions {
+		existing, _ := params["task_instructions"].(string)
+		existing = strings.TrimSpace(existing)
+		if existing != "" {
+			params["task_instructions"] = block + "\n\n" + existing
+		} else {
+			params["task_instructions"] = block
+		}
+		return
+	}
+	prompt, _ := params["prompt"].(string)
+	if strings.TrimSpace(prompt) != "" {
+		params["prompt"] = prompt + "\n\n" + block
+	} else {
+		params["prompt"] = block
+	}
+}
+
+func (s *Service) toolAgentMasks(ctx context.Context, args json.RawMessage) (string, error) {
+	var a struct {
+		Op string `json:"op"`
+		ID string `json:"id"`
+	}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &a); err != nil {
+			return "", fmt.Errorf("invalid agent_masks arguments: %w", err)
+		}
+	}
+	op := strings.TrimSpace(a.Op)
+	if op == "" {
+		op = "list"
+	}
+	switch op {
+	case "list":
+		masks, err := s.listAgentMasks(ctx)
+		if err != nil {
+			return "", err
+		}
+		if masks == nil {
+			masks = []db.AgentMask{}
+		}
+		raw, err := json.Marshal(map[string]any{"masks": masks})
+		return string(raw), err
+	case "get":
+		id := strings.TrimSpace(a.ID)
+		if id == "" {
+			return "", errors.New("agent_masks get requires id")
+		}
+		mask, err := s.getAgentMask(ctx, id)
+		if errors.Is(err, db.ErrNotFound) {
+			return "", fmt.Errorf("unknown agent mask %q", id)
+		}
+		if err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(map[string]any{"mask": mask})
+		return string(raw), err
+	default:
+		return "", fmt.Errorf("unsupported agent_masks op %q (use list or get)", op)
+	}
+}
+
+func (s *Service) toolAgentMasksResult(ctx context.Context, args json.RawMessage) proto.ToolResult {
+	text, err := s.toolAgentMasks(ctx, args)
+	if err != nil {
+		return proto.TextResult(err.Error(), true)
+	}
+	return proto.TextResult(text, false)
+}

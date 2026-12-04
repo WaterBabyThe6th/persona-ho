@@ -278,6 +278,30 @@ type TodoAgentRow struct {
 	Source      string     `json:"source"`
 	Via         string     `json:"via"`
 	DismissedAt *time.Time `json:"dismissed_at"`
+	MaskID      string     `json:"mask_id,omitempty"`
+	MaskName    string     `json:"mask_name,omitempty"`
+}
+
+type todoAgentMaskKey struct{}
+
+type todoAgentMask struct {
+	id, name string
+}
+
+// WithTodoAgentMask attaches an agent mask identity to ctx so todo_agents inserts and upserts record it atomically.
+func WithTodoAgentMask(ctx context.Context, maskID, maskName string) context.Context {
+	if maskID == "" && maskName == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, todoAgentMaskKey{}, todoAgentMask{id: maskID, name: maskName})
+}
+
+// TodoAgentMaskFromContext returns any agent mask attached by WithTodoAgentMask.
+func TodoAgentMaskFromContext(ctx context.Context) (maskID, maskName string) {
+	if m, ok := ctx.Value(todoAgentMaskKey{}).(todoAgentMask); ok {
+		return m.id, m.name
+	}
+	return "", ""
 }
 
 const todoColumns = `id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by, done_reason, reopened_at, quiet,
@@ -350,7 +374,7 @@ func (d *DB) ListAllTodoSpaces(ctx context.Context) ([]TodoSpaceRow, error) {
 
 // ListAllTodoAgents returns all agent links.
 func (d *DB) ListAllTodoAgents(ctx context.Context) ([]TodoAgentRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents`)
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at, mask_id, mask_name FROM todo_agents`)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +382,7 @@ func (d *DB) ListAllTodoAgents(ctx context.Context) ([]TodoAgentRow, error) {
 	var out []TodoAgentRow
 	for rows.Next() {
 		var r TodoAgentRow
-		if err := rows.Scan(&r.TodoID, &r.MachineID, &r.SessionID, &r.LinkedAt, &r.ReleasedAt, &r.Title, &r.Cwd, &r.Agent, &r.StartError, &r.Source, &r.Via, &r.DismissedAt); err != nil {
+		if err := rows.Scan(&r.TodoID, &r.MachineID, &r.SessionID, &r.LinkedAt, &r.ReleasedAt, &r.Title, &r.Cwd, &r.Agent, &r.StartError, &r.Source, &r.Via, &r.DismissedAt, &r.MaskID, &r.MaskName); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1363,10 +1387,11 @@ func (d *DB) autoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID
 		}
 
 		// Release the old active row before inserting: the partial unique index is immediate.
-		tag, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL)
+		maskID, maskName := TodoAgentMaskFromContext(ctx)
+		tag, err := tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at, mask_id, mask_name)
+			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL, $11, $12)
 			ON CONFLICT (todo_id, machine_id, session_id) DO NOTHING`,
-			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via)
+			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via, maskID, maskName)
 		if err != nil {
 			return err
 		}
@@ -1453,8 +1478,9 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 		}
 
 		// Upsert link on target todo. Clears dismissed_at and sets source/via.
-		_, err = tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL)
+		maskID, maskName := TodoAgentMaskFromContext(ctx)
+		_, err = tx.Exec(ctx, `INSERT INTO todo_agents (todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at, mask_id, mask_name)
+			VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, NULL, $11, $12)
 			ON CONFLICT (todo_id, machine_id, session_id) DO UPDATE SET
 				linked_at = $4,
 				released_at = NULL,
@@ -1464,8 +1490,10 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 				title = CASE WHEN $5 != '' THEN $5 ELSE todo_agents.title END,
 				cwd = CASE WHEN $6 != '' THEN $6 ELSE todo_agents.cwd END,
 				agent = CASE WHEN $7 != '' THEN $7 ELSE todo_agents.agent END,
-				start_error = $8`,
-			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via)
+				start_error = $8,
+				mask_id = CASE WHEN $11 != '' THEN $11 ELSE todo_agents.mask_id END,
+				mask_name = CASE WHEN $12 != '' THEN $12 ELSE todo_agents.mask_name END`,
+			todoID, machineID, sessionID, linkedAt, title, cwd, agent, startError, source, via, maskID, maskName)
 		if err != nil {
 			return err
 		}

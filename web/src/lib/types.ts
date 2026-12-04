@@ -567,6 +567,9 @@ export interface Session {
   switching?: boolean;
   /** Logical conversation has queued inputs waiting to flush (#18238). */
   pending_input?: boolean;
+  /** Optional Agent Mask worn by this session. */
+  mask_id?: string;
+  mask_name?: string;
 }
 
 /** Structured context window occupancy split with exact/estimated honesty marker (proto.ContextBreakdown, #12542).

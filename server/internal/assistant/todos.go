@@ -51,6 +51,8 @@ type TodoAgent struct {
 	Source      string     `json:"source"`
 	Via         string     `json:"via,omitempty"`
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
+	MaskID      string     `json:"mask_id,omitempty"`
+	MaskName    string     `json:"mask_name,omitempty"`
 
 	// A resume check begun before this binding was observed running, resumable or closed cannot supply a terminal.
 	resumeInvalidatedAt time.Time
@@ -464,6 +466,8 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 			Source:      ar.Source,
 			Via:         ar.Via,
 			DismissedAt: ar.DismissedAt,
+			MaskID:      ar.MaskID,
+			MaskName:    ar.MaskName,
 		})
 		if ar.ReleasedAt == nil && ar.DismissedAt == nil && t.DoneAt == nil {
 			active[[2]string{ar.MachineID, ar.SessionID}] = t.ID
@@ -2378,6 +2382,14 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 		s.todos.mu.RUnlock()
 	}
 
+	maskID, maskName := db.TodoAgentMaskFromContext(ctx)
+	if maskID == "" {
+		maskID, maskName = s.sessionMask(mid, sid)
+	}
+	if maskID != "" {
+		ctx = db.WithTodoAgentMask(ctx, maskID, maskName)
+	}
+
 	if st := s.todoDB(); st != nil {
 		link := st.LinkTodoAgentWithSource
 		if allowDone {
@@ -2430,13 +2442,19 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 				if startError != "" {
 					target.Agents[i].StartError = startError
 				}
+				if maskID != "" {
+					target.Agents[i].MaskID = maskID
+				}
+				if maskName != "" {
+					target.Agents[i].MaskName = maskName
+				}
 				found = true
 				break
 			}
 		}
 		if !found {
 			target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, Title: title, Cwd: cwd,
-				Agent: agent, StartError: startError, Source: source, Via: via})
+				Agent: agent, StartError: startError, Source: source, Via: via, MaskID: maskID, MaskName: maskName})
 		}
 		if source == "assistant_start" || source == sourceSpawned || source == sourceReview || source == "dispatched" {
 			s.recordAgentIntroduced(mid, sid)
@@ -2774,7 +2792,12 @@ func (s *Service) TodoLink(ctx context.Context, p TodoLinkParams) (TodoLinkResul
 	if title == "" {
 		title = cleanPromptTitle(p.Prompt)
 	}
-	if err := s.linkTodoAgent(ctx, p.TodoID, p.MachineID, p.SessionID, title, p.Cwd, p.Agent); err != nil {
+	linkCtx := ctx
+	if p.MaskID != "" {
+		linkCtx = db.WithTodoAgentMask(ctx, string(p.MaskID), p.MaskName)
+		s.recordSessionMask(ctx, p.MachineID, p.SessionID, string(p.MaskID), p.MaskName)
+	}
+	if err := s.linkTodoAgent(linkCtx, p.TodoID, p.MachineID, p.SessionID, title, p.Cwd, p.Agent); err != nil {
 		return TodoLinkResult{}, err
 	}
 	s.superviseLinkedTodo(ctx, p.TodoID) // the user's own todo gets a supervisor (agent_tasks.go)

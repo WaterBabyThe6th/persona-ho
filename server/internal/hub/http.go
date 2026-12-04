@@ -1061,6 +1061,7 @@ type sessionStartRequest struct {
 	LauncherDefaultEffort bool   `json:"launcher_default_effort,omitempty"`
 	Speed                 string `json:"speed,omitempty"`
 	ServiceTier           string `json:"service_tier,omitempty"`
+	Mask                  string `json:"mask,omitempty"`
 	Ultracode             *bool  `json:"ultracode,omitempty"`
 	// Goal: a one-line condition the node sets with /goal after the first message is in (node/startgoal.go); a
 	// start it cannot take there answers 409 start_goal_unsupported before anything starts.
@@ -1463,6 +1464,11 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	// Defaults and fallback launchers are resolved by the manager. Use what will actually run for both the node's
 	// acknowledgement mode and the total start budget, without retaining the shorter resolution deadline.
+	maskID, _ := params["_mask_id"].(string)
+	maskName, _ := params["_mask_name"].(string)
+	delete(params, "mask")
+	delete(params, "_mask_id")
+	delete(params, "_mask_name")
 	resolvedLauncher, _ := params["launcher"].(string)
 	if requirePoolLauncher && resolvedLauncher != p.Launcher {
 		writeErrCode(w, http.StatusConflict, proto.CodeLauncherMissing, i18n.Err("apierr-apierr.launcher_missing", i18n.Args{"machine": m.name(), "launcher": p.Launcher}))
@@ -1581,6 +1587,11 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if !async {
 		h.startEnded(m.cfg.ID, p.ResumeSessionID, params, nil)
 	}
+	if maskID != "" && res.Session.SessionID != "" {
+		_ = h.notifyBus(h.machineOwner(m.cfg.ID), assistantwire.EventSessionMaskRecorded, assistantwire.SessionMaskRecorded{
+			MachineID: wireids.MachineID(m.cfg.ID), SessionID: wireids.SessionID(res.Session.SessionID), MaskID: proto.AgentMaskID(maskID), MaskName: maskName,
+		})
+	}
 	recordFirstInput := func() {
 		// Before the machine lists it, the returned session says where it runs.
 		started := res.Session
@@ -1603,6 +1614,9 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	if maskID != "" && res.Session.SessionID != "" {
+		res.Session.SetMask(maskID, maskName)
+	}
 	if hasSubagent && res.Session.SessionID != "" && res.Session.Status != proto.StatusBlocked {
 		res.Session.IsSubagent = true
 		if res.Session.ParentSessionID == "" && p.ParentSessionID != "" {
@@ -1649,7 +1663,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if p.TodoID != "" {
 		// The manager links it (a session without a title is named from its prompt) and says the todo's title.
 		linked, err := h.asst().TodoLink(ctx, assistantwire.TodoLinkParams{TodoID: p.TodoID, MachineID: m.cfg.ID,
-			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom})
+			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom,
+			MaskID: proto.AgentMaskID(maskID), MaskName: maskName})
 		if err != nil {
 			h.logf("startSession: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, res.Session.SessionID, err)
 		} else {

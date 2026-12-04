@@ -38,7 +38,7 @@ import (
 // toolNames are the tools only assistant conversations get; their descriptions and schemas are in prompts/mcp
 // (docs/assistant/prompts.md).
 var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "notify_user", "supervision_finish", "schedule_followup", "schedule_routine", "schedule_state_set", "schedule_run_quiet", "delete_routine", "list_followups",
-	"cancel_followup", "list_places", "save_place", "machines_list", "machine_redeploy", "agents_list", "agent_read", "agent_send", "agent_modes", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate", "inbox_suggest", "inbox_draft",
+	"cancel_followup", "list_places", "save_place", "machines_list", "machine_redeploy", "agents_list", "agent_read", "agent_send", "agent_modes", "agent_masks", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate", "inbox_suggest", "inbox_draft",
 	"inbox_folders", "inbox_move", "inbox_post", "inbox_replay", "message_send", "kb_search", "kb_list", "kb_get", "kb_update", "kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume", "persona_settings", "secret_run", "skill_import",
 	"model_profiles_list", "model_profile_get", "model_profile_switch", "model_profile_rollback", "model_profile_capture",
 	"model_profile_deactivate", "model_profile_clear", "model_probe", "launcher_import",
@@ -858,6 +858,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolAgentAutoname(ctx, machine, self, args) // agent_naming_tool.go
 	case "agent_autoname_receipt":
 		return s.toolAgentAutonameReceipt(ctx, machine, self, args) // agent_naming_receipt.go
+	case "agent_masks":
+		return s.toolAgentMasks(ctx, args)
 	case "agent_start":
 		wait, waitErr := agentWaitDuration(args)
 		if waitErr != nil {
@@ -876,6 +878,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Speed             string             `json:"speed"`
 			PermissionMode    string             `json:"permission_mode"`
 			Tier              string             `json:"tier"`
+			Mask              string             `json:"mask"`
 			Pool              string             `json:"pool"`
 			Host              string             `json:"host"` // agy (the Antigravity companion) or an engine host; "": the hub's choice (start_host.go)
 			Worktree          struct {
@@ -903,6 +906,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Host = strings.TrimSpace(a.Host); checkStartHostName(a.Host) != nil {
 			return "", fmt.Errorf("%w; no agent was started", checkStartHostName(a.Host))
 		}
+		mask, maskCtx, err := s.resolveMaskForStart(ctx, a.Mask)
+		if err != nil {
+			return "", fmt.Errorf("%w; no agent was started", err)
+		}
+		explicitLauncher := strings.TrimSpace(a.Launcher)
+		applyMaskToStart(mask, explicitLauncher, &a.Launcher, &a.Model, &a.Effort, &a.PermissionMode)
 		a.Pool = strings.TrimSpace(a.Pool)
 		if a.Pool == "" && strings.TrimSpace(a.Machine) == "" {
 			return "", i18n.Err("assistant-execution.err_start_destination")
@@ -1193,6 +1202,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			delete(params, "effort")
 		}
 		params["prompt"] = params["prompt"].(string) + "\n\n" + s.taskHandoff(sctx, am.ID, fit)
+		injectMaskContext(params, maskCtx, am.TaskInstructions)
 		if note != "" {
 			note = " Note: " + note + "."
 		}
@@ -1381,7 +1391,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return s.waitAgentReply(ctx, receipt, inputID, wait, fixedWaitTarget(am.ID, res.Session.SessionID))
 		}
 		s.inboxAgentStarted(ctx, self, am.ID, res.Session.SessionID, a.Prompt) // an inbox event's conversation: its chain
-		closedDuringStart, linkErr := s.linkStartedAgentTask(ctx, task, am, a.Cwd, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.snapshot), startRun)
+		linkCtx := ctx
+		if mask.ID != "" {
+			s.recordSessionMask(sctx, am.ID, res.Session.SessionID, mask.ID, mask.Name)
+			linkCtx = db.WithTodoAgentMask(ctx, mask.ID, mask.Name)
+		}
+		closedDuringStart, linkErr := s.linkStartedAgentTask(linkCtx, task, am, a.Cwd, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.snapshot), startRun)
 		warning := agentStartTaskWarning(closedDuringStart, linkErr)
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+
 			"%s).%s", am.Name, a.Cwd, res.Session.SessionID, told, note) + warning), nil

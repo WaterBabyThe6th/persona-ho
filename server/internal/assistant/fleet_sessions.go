@@ -734,6 +734,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		decorateSuggestion(&list[i], suggested)
 	}
 	s.decorateSubagents(context.Background(), machine, list)
+	s.decorateSessionMasks(machine, list)
 	s.decorateTodos(machine, list)
 	s.applySupervisedQuietUnread(machine, list)
 	s.applyQuietRunUnread(list) // a scheduled run with nothing to report (schedule_quiet.go)

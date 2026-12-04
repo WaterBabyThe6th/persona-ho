@@ -57,11 +57,45 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 		return nil, badRequest(i18n.Err("external-adapter.purpose_unsupported"), s.appLang(ctx, p.Lang))
 	}
 	if resume, _ := params["resume_session_id"].(string); resume != "" {
+		delete(params, "mask")
 		if err := checkStartSpeed(params, startAgent{}, resume); err != nil {
 			return nil, badRequest(err, s.appLang(ctx, p.Lang))
 		}
 		clearStandardSpeed(params)
 	} else {
+		maskArg, _ := params["mask"].(string)
+		delete(params, "mask")
+		if strings.TrimSpace(maskArg) != "" {
+			mask, maskCtx, err := s.resolveMaskForStart(ctx, maskArg)
+			if err != nil {
+				return nil, badRequest(err, s.appLang(ctx, p.Lang))
+			}
+			explicitLauncher, _ := params["launcher"].(string)
+			launcher := explicitLauncher
+			model, _ := params["model"].(string)
+			effort, _ := params["effort"].(string)
+			perm, _ := params["permission_mode"].(string)
+			applyMaskToStart(mask, explicitLauncher, &launcher, &model, &effort, &perm)
+			if launcher != "" {
+				params["launcher"] = launcher
+			}
+			if model != "" {
+				params["model"] = model
+			}
+			if effort != "" {
+				params["effort"] = effort
+			}
+			if perm != "" {
+				params["permission_mode"] = perm
+			}
+			supportsTaskInstructions := true
+			if m, ok := s.device(ctx, p.MachineID); ok {
+				supportsTaskInstructions = m.TaskInstructions
+			}
+			injectMaskContext(params, maskCtx, supportsTaskInstructions)
+			params["_mask_id"] = mask.ID
+			params["_mask_name"] = mask.Name
+		}
 		if model, _ := params["model"].(string); model != "" {
 			params["explicit_model"] = model
 		}

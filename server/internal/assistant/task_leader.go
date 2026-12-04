@@ -61,7 +61,11 @@ func (t PlanTask) linkSource() (source, via string) {
 // linkPlanAgent links the agent just started for plan task t to its todo.
 func (s *Service) linkPlanAgent(ctx context.Context, t PlanTask, mid, sid string, allowDone bool) error {
 	source, via := t.linkSource()
-	err := s.linkTodoAgentWithSourceAllowingDone(ctx, t.TodoID, mid, sid, t.Title, t.Cwd, t.startedAgent, "", source, via, allowDone, t.run)
+	linkCtx := ctx
+	if t.resolvedMaskID != "" {
+		linkCtx = db.WithTodoAgentMask(ctx, t.resolvedMaskID, t.resolvedMaskName)
+	}
+	err := s.linkTodoAgentWithSourceAllowingDone(linkCtx, t.TodoID, mid, sid, t.Title, t.Cwd, t.startedAgent, "", source, via, allowDone, t.run)
 	if err == nil && !allowDone {
 		s.estimateAdmitted(ctx, t, mid, sid)
 	}
@@ -284,10 +288,11 @@ type leaderTaskIn struct {
 	Host             string             `json:"host"`
 	Model            string             `json:"model"`
 	Tier             string             `json:"tier"`
+	Mask             string             `json:"mask"`
 	Effort           string             `json:"effort"`
 	Speed            string             `json:"speed"`
 	Permission       string             `json:"permission"`
-	Readonly         bool               `json:"readonly"`
+	Readonly         *bool              `json:"readonly"`
 	MultiIssueReport bool               `json:"multi_issue_report"`
 	DoneWhen         []string           `json:"done_when"`
 	Goal             string             `json:"goal"`
@@ -310,9 +315,13 @@ func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 	out := make([]PlanTask, 0, len(in.Tasks))
 	for _, t := range in.Tasks {
 		pt := PlanTask{Title: t.Title, Prompt: t.Prompt, Role: t.Role, Machine: t.Machine, MachinePolicy: t.MachinePolicy, Cwd: t.Cwd,
-			Launcher: t.Launcher, Host: strings.TrimSpace(t.Host), Model: t.Model, Tier: t.Tier, Effort: t.Effort, Speed: t.Speed, Permission: t.Permission, Readonly: t.Readonly, MultiIssueReport: t.MultiIssueReport,
+			Launcher: t.Launcher, Host: strings.TrimSpace(t.Host), Model: t.Model, Tier: t.Tier, Mask: strings.TrimSpace(t.Mask), Effort: t.Effort, Speed: t.Speed, Permission: t.Permission, MultiIssueReport: t.MultiIssueReport,
 			DoneWhen: t.DoneWhen, Goal: t.Goal, ExpectMinutes: t.ExpectMinutes, Why: t.Why, Parent: l.task.ID, Project: l.task.Project,
 			DistinctFrom: t.DistinctFrom}
+		if t.Readonly != nil {
+			pt.Readonly = *t.Readonly
+			pt.readonlyExplicit = true
+		}
 		if strings.TrimSpace(pt.Machine) == "" {
 			pt.Machine = l.agent.MachineID
 			if strings.TrimSpace(pt.Cwd) == "" {

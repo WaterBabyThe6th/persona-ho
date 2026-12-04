@@ -2297,6 +2297,7 @@ func (s *Service) Run(ctx context.Context) {
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)
 	s.runModuleJobs(ctx)
+	s.ensureSessionMasksLoaded(ctx)
 	go s.a2aLoop(ctx)
 	go s.externalInboxLoop(ctx)
 	go s.resourceLoop(ctx)

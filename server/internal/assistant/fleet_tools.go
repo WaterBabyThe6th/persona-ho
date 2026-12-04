@@ -38,6 +38,7 @@ func (s *Service) mcpTools(ctx context.Context, assistant bool) []proto.Tool {
 	tools := append(s.phoneTools(ctx), agents...)
 	if !assistant {
 		tools = append(tools, toolsNamed(resourceToolNames)...)
+		tools = append(tools, toolsNamed([]string{"agent_masks"})...)
 	}
 	if !assistant {
 		tools = append(tools, s.knowledgeFolderTools(ctx)...)
@@ -266,6 +267,9 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	}
 	if slices.Contains(resourceToolNames, name) {
 		return s.resourceTool(ctx, machine, session, name, args)
+	}
+	if name == "agent_masks" {
+		return s.toolAgentMasksResult(ctx, args)
 	}
 	if name == "secret_store" {
 		return s.toolSecretStoreFor(ctx, machine, session, args, assistant)

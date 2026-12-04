@@ -69,6 +69,7 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
       sticky_machine: stickyMachine,
       launcher_default_effort: launch.launcherDefaultEffort,
       permission_mode: launch.permissionMode || undefined,
+      mask: launch.mask || undefined,
     };
     if (launch.session && launch.desktopSetupIncomplete && launch.launcher === "claude-desktop") {
       // A failed seed can precede import, model settings or permission setup. Resume only the known native id before

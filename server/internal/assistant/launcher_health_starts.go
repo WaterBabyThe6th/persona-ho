@@ -38,6 +38,9 @@ type countedStart struct {
 func (s *Service) StartEnded(ctx context.Context, r StartEnded) {
 	launcher := cmp.Or(r.Launcher, "claude")
 	if r.OK {
+		if r.SessionID != "" && r.MaskID != "" {
+			s.recordSessionMask(ctx, r.MachineID, r.SessionID, string(r.MaskID), r.MaskName)
+		}
 		s.recordStartSuccess(ctx, r.MachineID, launcher)
 		return
 	}

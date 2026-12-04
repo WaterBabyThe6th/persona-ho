@@ -695,9 +695,9 @@ describe("SettingsToc integration with real Settings pages", () => {
     }
     expect(host.querySelector("[data-settings-nav-chapters]")).toBeNull();
 
-    // Agents (6 chapters: Display & filters + 5 agent runtimes) -> preserves #settings-claude etc.
+    // Agents (7 chapters: Display & filters + Agent Masks & Managed Skills + 5 agent runtimes) -> preserves #settings-claude etc.
     await mountTab("agents", 1200);
-    expect(chapterIds()).toEqual(["agents-general", "agent-claude", "agent-codex", "agent-agy", "agent-omp", "agent-grok"]);
+    expect(chapterIds()).toEqual(["agents-general", "agents-masks", "agent-claude", "agent-codex", "agent-agy", "agent-omp", "agent-grok"]);
     expect(document.getElementById("settings-claude")).not.toBeNull();
     expect(listed()).toEqual(titles());
 

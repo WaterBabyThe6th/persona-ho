@@ -30,6 +30,9 @@ func (s Session) IsSubtask() bool {
 	return s.IsCodexSubagent()
 }
 
+// AgentMaskID identifies a configured Agent Mask on the wire.
+type AgentMaskID string
+
 // SessionHierarchy is a Session's place among the sessions that started one another (docs/protocol/protocol.md
 // "Session hierarchy"), when it began, its completed task ownership, recent command outcomes, and rare lifecycle
 // metadata. Each member is a top-level wire key. A Session holds it by pointer (Session.Hierarchy, nil when every
@@ -151,6 +154,9 @@ type SessionHierarchy struct {
 	ArchiveSource *ArchiveSource `json:"archive_source,omitempty"`
 	// AgentIntroduced marks Agent-introduced sessions (#19545); encoded as top-level "agent_introduced" when true.
 	AgentIntroduced bool `json:"agent_introduced,omitempty"`
+	// MaskID and MaskName record the agent mask used to launch this session; encoded as top-level "mask_id" and "mask_name".
+	MaskID   AgentMaskID `json:"mask_id,omitempty"`
+	MaskName string      `json:"mask_name,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -266,7 +272,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil && !h.AgentIntroduced
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && h.MaskID == "" && h.MaskName == ""
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -734,4 +740,30 @@ func (s *Session) IsAgentIntroduced() bool {
 	return s != nil && (s.AgentIntroduced() || s.IsSubagent || s.IsCodexSubagent() ||
 		s.ParentSessionID != "" || s.AskingParentSessionID() != "" ||
 		s.SubagentOrigin() != "" || (s.RootSessionID != "" && s.RootSessionID != s.SessionID))
+}
+
+// MaskID returns the agent mask ID recorded for this session, or "" when none.
+func (s *Session) MaskID() string {
+	if s.Hierarchy == nil {
+		return ""
+	}
+	return string(s.Hierarchy.MaskID)
+}
+
+// MaskName returns the agent mask display name recorded for this session, or "" when none.
+func (s *Session) MaskName() string {
+	if s.Hierarchy == nil {
+		return ""
+	}
+	return s.Hierarchy.MaskName
+}
+
+// SetMask updates the session's mask metadata using copy-on-write on SessionHierarchy.
+func (s *Session) SetMask(id, name string) {
+	if s.MaskID() == id && s.MaskName() == name {
+		return
+	}
+	h := s.hierarchy()
+	h.MaskID, h.MaskName = AgentMaskID(id), name
+	s.setHierarchy(h)
 }

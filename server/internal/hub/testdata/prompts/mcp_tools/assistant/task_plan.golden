@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders/events aren't tasks. Writable tasks need done_when; read-only ones need goal. Edits need readonly=false + write permission. Respect org read-only refusals; only the owner closes terminals on acceptance. An explicit repository URL or path takes precedence. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Use task_retry for failed starts. Field rules (placement, leads, overlap, continues, workspace, readonly launchers): persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.",
+  "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -412,7 +412,11 @@
             },
             "tier": {
               "type": "string",
-              "description": "preset from 模型档位; launcher/model/effort/speed override it"
+              "description": "模型档位 preset; explicit fields override"
+            },
+            "mask": {
+              "type": "string",
+              "description": "agent mask id"
             },
             "speed": {
               "type": "string",
@@ -421,7 +425,7 @@
                 "fast",
                 "ultrafast"
               ],
-              "description": "new-start speed; standard default; Codex fast/ultrafast, Claude Code fast"
+              "description": "start speed; Codex fast/ultrafast, Claude fast"
             },
             "effort": {
               "type": "string",

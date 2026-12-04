@@ -28,6 +28,7 @@ type planTaskIn struct {
 	PlanTask
 	taskContractInput
 	TodoID        string   `json:"todo_id"`
+	Readonly      *bool    `json:"readonly,omitempty"`
 	WritePrefixes []string `json:"write_prefixes,omitempty"`
 	ForceParallel bool     `json:"force_parallel,omitempty"`
 	ChangedFiles  []string `json:"changed_files,omitempty"`
@@ -85,6 +86,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 			contracts = append(contracts, contract)
 			t.PlanTask.ReuseTodo = strings.TrimSpace(t.TodoID)
+			if t.Readonly != nil {
+				t.PlanTask.Readonly = *t.Readonly
+				t.PlanTask.readonlyExplicit = true
+			}
 			t.PlanTask.Parent = "" // the hub's, set only for a task leader's workers
 			t.PlanTask.Supervisor = lead
 			t.PlanTask.WriteScope = nil
@@ -135,6 +140,16 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.WaitInputID = ""
 		t.BackendStartDigest = ""
 		t.WorkspaceError = nil
+		t.Mask = strings.TrimSpace(t.Mask)
+		if t.Mask != "" {
+			mask, _, err := s.resolveMaskForStart(ctx, t.Mask)
+			if err != nil {
+				return "", fmt.Errorf("task %d: %w", i+1, err)
+			}
+			if !t.readonlyExplicit && mask.Readonly {
+				t.Readonly = true
+			}
+		}
 		asked := strings.TrimSpace(t.Permission) // the caller's own, before read-only replaces it
 		if t.Readonly {
 			asked = ""

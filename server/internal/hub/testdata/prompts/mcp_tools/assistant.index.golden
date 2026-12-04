@@ -24,6 +24,7 @@ agents_list
 agent_read
 agent_send
 agent_modes
+agent_masks
 agent_switch
 agents_switch
 agent_interrupt

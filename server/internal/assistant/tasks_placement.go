@@ -367,6 +367,16 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if err := s.checkTodoStartReadiness(ctx, *t); err != nil {
 		return "", "", err
 	}
+	mask, maskCtx, err := s.resolveMaskForStart(ctx, t.Mask)
+	if err != nil {
+		return "", "", err
+	}
+	t.resolvedMaskID, t.resolvedMaskName = mask.ID, mask.Name
+	defer func() {
+		if err == nil && mid != "" && sid != "" && mask.ID != "" {
+			s.recordSessionMask(context.WithoutCancel(ctx), mid, sid, mask.ID, mask.Name)
+		}
+	}()
 	if (t.HandoffID != "" || t.HandoffOperationID != "") && (t.Permission != "" || t.Readonly) {
 		t.preservePermission = true
 	}
@@ -408,9 +418,17 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	t.startFilled, t.startNamed = startFill{}, startNamed{}
 	// A self-planning constraint applies only while a policy rule asks for it on this try.
 	t.planFirst = false
-	params := map[string]any{"model_source": planModelSource(*t), "launcher": t.Launcher, "model": t.Model, "effort": t.Effort, "speed": t.Speed, "tier": t.Tier}
+	explicitLauncher := strings.TrimSpace(t.Launcher)
+	startLauncher, startModel, startEffort := explicitLauncher, strings.TrimSpace(t.Model), strings.TrimSpace(t.Effort)
+	maskPerm := ""
+	if mask.ID != "" {
+		applyMaskToStart(mask, explicitLauncher, &startLauncher, &startModel, &startEffort, &maskPerm)
+	}
+	params := map[string]any{"model_source": planModelSource(*t), "launcher": startLauncher, "model": startModel, "effort": startEffort, "speed": t.Speed, "tier": t.Tier}
 	if caller.model != "" {
 		params["explicit_model"] = caller.model
+	} else if startModel != "" && mask.Model != "" {
+		params["explicit_model"] = startModel
 	}
 	if len(t.ModelAliases) != 0 {
 		params["model_aliases"] = t.ModelAliases
@@ -469,7 +487,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			}
 		}()
 	}
-	if t.defaulted || t.Launcher == "" {
+	if t.defaulted || (t.Launcher == "" && mask.Launcher == "") {
 		own.launcher, t.defaulted = "", true // filled in from a default, by this try or an earlier one
 	}
 	t.Launcher, _ = params["launcher"].(string)
@@ -541,6 +559,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			if fit.allowAll() {
 				t.Permission = "bypassPermissions"
 			}
+		case t.Permission == "" && mask.PermissionMode != "" && fit.supportsPermissionMode(mask.PermissionMode):
+			t.Permission = mask.PermissionMode
 		case configuredMode != "" && fit.supportsPermissionMode(configuredMode):
 			if t.Permission == "" {
 				t.Permission = configuredMode
@@ -633,6 +653,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		prompt += "\n\n" + prompts.RenderWorkspaceRepositories(string(rows), answerLanguage(s.hello(ctx).Locale))
 	}
 	var rules []string
+	if strings.TrimSpace(maskCtx) != "" {
+		rules = append(rules, strings.TrimSpace(maskCtx))
+	}
 	if current, ok := s.todoNow(t.TodoID); t.MultiIssueReport || ok && current.Supervision != nil && current.Supervision.Investigation != nil {
 		rules = append(rules, prompts.RenderTaskInvestigation())
 	}

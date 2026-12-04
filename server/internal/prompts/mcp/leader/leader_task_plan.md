@@ -66,6 +66,10 @@ Hand part of your own task to workers: each task you give this starts a new codi
             "type": "string",
             "description": "an Agent preset (a tier of the model profile in use); explicit launcher, model, effort and speed override it"
           },
+          "mask": {
+            "type": "string",
+            "description": "agent mask id (from agent_masks); explicit options override it"
+          },
           "speed": {
             "type": "string",
             "enum": ["standard", "fast", "ultrafast"],

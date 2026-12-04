@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,6 +21,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	var a struct {
 		Title  string `json:"title"`
 		Prompt string `json:"prompt"`
+		Mask   string `json:"mask,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
@@ -29,9 +31,13 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return "", errors.New("task_spawn expects one JSON object")
 	}
-	a.Title, a.Prompt = strings.TrimSpace(a.Title), strings.TrimSpace(a.Prompt)
+	a.Title, a.Prompt, a.Mask = strings.TrimSpace(a.Title), strings.TrimSpace(a.Prompt), strings.TrimSpace(a.Mask)
 	if a.Title == "" || a.Prompt == "" {
 		return "", errors.New("task_spawn requires title and prompt; nothing was started")
+	}
+	mask, _, err := s.resolveMaskForStart(ctx, a.Mask)
+	if err != nil {
+		return "", fmt.Errorf("task_spawn: %w; nothing was started", err)
 	}
 	machine = s.canonical(machine)
 	t, ok := s.spawnTask(ctx, machine, session)
@@ -73,11 +79,48 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		}
 	}
 	assignmentLauncherDefault := assignment != nil && assignment.LauncherDefaultModel && s.startLauncher(ctx, assignment.Launcher) == parent.Launcher
+	childLauncher := parent.Launcher
+	childModel := s.taskSpawnModel(ctx, machine, parent, assignment)
+	childEffort := parent.Effort
+	childMode := mode
+	parentReadonly := mode == "plan"
+	childReadonly := parentReadonly
+	childLauncherDefault := assignmentLauncherDefault || parent.RequestedModel != nil && *parent.RequestedModel == ""
+	if mask.ID != "" {
+		if mask.Launcher != "" {
+			if mask.Launcher != childLauncher {
+				childModel = ""
+				childLauncherDefault = false
+			}
+			childLauncher = mask.Launcher
+		}
+		if mask.Model != "" {
+			childModel = mask.Model
+			childLauncherDefault = false
+		}
+		if mask.Effort != "" {
+			childEffort = mask.Effort
+		}
+		// Keep read-only safety: a read-only/plan parent can never spawn a writable child via mask.
+		if !parentReadonly {
+			if mask.Readonly {
+				childReadonly = true
+				if mask.PermissionMode != "" {
+					childMode = mask.PermissionMode
+				} else {
+					childMode = "plan"
+				}
+			} else if mask.PermissionMode != "" {
+				childMode = mask.PermissionMode
+				childReadonly = childMode == "plan"
+			}
+		}
+	}
 	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
-		Launcher: parent.Launcher, Model: s.taskSpawnModel(ctx, machine, parent, assignment), Effort: parent.Effort,
-		Permission: mode, Readonly: mode == "plan", preservePermission: true,
-		LauncherDefaultModel: assignmentLauncherDefault || parent.RequestedModel != nil && *parent.RequestedModel == ""}
+		Launcher: childLauncher, Model: childModel, Effort: childEffort, Mask: mask.ID,
+		Permission: childMode, Readonly: childReadonly, preservePermission: true,
+		LauncherDefaultModel: childLauncherDefault}
 	// A caller disconnecting must not abandon a start before its ownership is recorded.
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
@@ -94,7 +137,11 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !active || current.ID != t.ID {
 		err = errors.New("the caller's task changed or closed during the start")
 	} else {
-		err = s.linkTodoAgentWithSource(startCtx, t.ID, mid, sid, a.Title, child.Cwd, child.startedAgent, "", "spawned", machine+"/"+session)
+		linkCtx := startCtx
+		if mask.ID != "" {
+			linkCtx = db.WithTodoAgentMask(startCtx, mask.ID, mask.Name)
+		}
+		err = s.linkTodoAgentWithSource(linkCtx, t.ID, mid, sid, a.Title, child.Cwd, child.startedAgent, "", "spawned", machine+"/"+session)
 	}
 	if err != nil {
 		stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

@@ -94,6 +94,10 @@ type PlanTask struct {
 	Effort             string `json:"effort,omitempty"`
 	Speed              string `json:"speed,omitempty"`
 	Tier               string `json:"tier,omitempty"`
+	Mask               string `json:"mask,omitempty"`
+	resolvedMaskID     string
+	resolvedMaskName   string
+	readonlyExplicit   bool
 	// Pool names an execution pool (internal/modules/execution-pools) that resolves the target machine and execution spec.
 	Pool       string `json:"pool,omitempty"`
 	Permission string `json:"permission,omitempty"`

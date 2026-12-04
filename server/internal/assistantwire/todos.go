@@ -86,13 +86,15 @@ type TodoHandoffResult struct {
 // by hand; title, cwd and agent as the session has them). Prompt is what the agent was started with: without a
 // title, the link's comes from it (its first line past a context block).
 type TodoLinkParams struct {
-	TodoID    string `json:"todo_id"`
-	MachineID string `json:"machine_id"`
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-	Cwd       string `json:"cwd,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
+	TodoID    string            `json:"todo_id"`
+	MachineID string            `json:"machine_id"`
+	SessionID string            `json:"session_id"`
+	Title     string            `json:"title,omitempty"`
+	Cwd       string            `json:"cwd,omitempty"`
+	Agent     string            `json:"agent,omitempty"`
+	Prompt    string            `json:"prompt,omitempty"`
+	MaskID    proto.AgentMaskID `json:"mask_id,omitempty"`
+	MaskName  string            `json:"mask_name,omitempty"`
 }
 
 // TodoLinkResult is assistant.todo_link's answer: the todo's title (the session the start answers names it).

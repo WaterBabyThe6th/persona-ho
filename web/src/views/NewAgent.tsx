@@ -16,6 +16,7 @@ import type { ContextRef } from "../lib/links";
 import { ForwardBar } from "./chat/ForwardBar";
 import { lazyPage } from "../lib/lazy-page";
 import { browserStartKeys, launchAgent, presetPrompt, type NewAgentPreset } from "../lib/new-agent";
+import { listAgentMasks, maskColorClasses, maskIconName, type AgentMask } from "../lib/agent-masks";
 import {
   firstStartBlocker, isResolvingTildeFolder, recentDirFolder, recentSessionFolder, validAbsoluteFolder,
   type AdvancedBlockerField,
@@ -197,6 +198,10 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // effort as picking them by hand would; a pick by hand after it unmarks it. Never saved.
   const [tiers, setTiers] = useState<PickerTier[]>([]);
   const [tier, setTier] = useState<PickerTier | null>(null);
+  // Reusable Agent Masks fetched on open; wearing a mask applies its config and passes mask ID on launch.
+  const [masks, setMasks] = useState<AgentMask[]>([]);
+  const [selectedMask, setSelectedMask] = useState<AgentMask | null>(null);
+  const maskRestore = useRef<{ launcher: string; model: string; effort: string; mode: string; providerMode: string } | null>(null);
   // the four dimensions' check of what this start runs (views/execution/ExecutionCheck.tsx): blocked disables Start
   const [execBlocked, setExecBlocked] = useState(false);
   // a launcher picked on the computer chosen before that this one can't run (#5104), or that the engine picked in Open in
@@ -392,6 +397,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     setProviderMode("");
     presetModeRestore.current = null;
     setTier(null);
+    setSelectedMask(null);
+    maskRestore.current = null;
     setDropped(null);
     setRecents(loadRecentSetups());
     setPickedSetup("");
@@ -770,10 +777,28 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     readThisTime.current.add(key);
   }, [open, mid, listLauncher, catalogHost]);
   const models = useModelList(open ? mid : "", listLauncher, catalogHost);
+  useEffect(() => {
+    if (!open) {
+      setMasks([]);
+      setSelectedMask(null);
+      maskRestore.current = null;
+      return;
+    }
+    const controller = new AbortController();
+    void listAgentMasks({ signal: controller.signal })
+      .then((list) => {
+        if (!controller.signal.aborted) setMasks(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setMasks([]);
+      });
+    return () => controller.abort();
+  }, [open]);
+
   // an older hub has no list (null): no model is picked
   useEffect(() => {
-    if (!explicitRoute && !tier && models.list === null) setModel("");
-  }, [models.list, tier, explicitRoute]);
+    if (!explicitRoute && !tier && !selectedMask && models.list === null) setModel("");
+  }, [models.list, tier, selectedMask, explicitRoute]);
   // A choice made by hand (a model or the follow row picked in the panel, a preset, Try anyway): the launcher, model and
   // effort it runs on. A preset is marked until something else is picked (picking its own setup again keeps it).
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
@@ -829,6 +854,50 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const followDefault = () => {
     pickModel({ launcher: "", model: "", effort: "" });
     setOrchestrator(undefined);
+  };
+  const clearMask = () => {
+    setSelectedMask(null);
+    const prev = maskRestore.current;
+    maskRestore.current = null;
+    if (prev) {
+      setLauncher(prev.launcher);
+      setModel(prev.model);
+      setEffort(prev.effort);
+      setMode(prev.mode);
+      setProviderMode(prev.providerMode);
+      presetModeRestore.current = null;
+    }
+  };
+  const applyMask = (mask: AgentMask) => {
+    if (selectedMask?.id === mask.id) {
+      clearMask();
+      return;
+    }
+    const base = maskRestore.current ?? { launcher, model, effort, mode, providerMode };
+    maskRestore.current = base;
+    setSelectedMask(mask);
+    setTier(null);
+    const matchedLauncher = mask.launcher
+      ? (launchers.find((l) => l.name === mask.launcher)?.name
+        ?? launchers.find((l) => l.agent === mask.launcher || l.agent_type === mask.launcher)?.name
+        ?? mask.launcher)
+      : launcher;
+    const nextModel = mask.model || (mask.launcher && matchedLauncher !== launcher ? "" : model);
+    const nextEffort = mask.effort || (mask.launcher && matchedLauncher !== launcher ? "" : effort);
+    pickModel({ launcher: matchedLauncher, model: nextModel, effort: nextEffort }, null);
+    const maskPermission = mask.permission_mode || (mask.readonly ? "plan" : "");
+    if (maskPermission) {
+      const targetLauncher = launchers.find((l) => l.name === matchedLauncher);
+      const targetAgent = launcherAgent(matchedLauncher, launchers, undefined);
+      const { agyModes: targetAgyModes, claudeModes: targetClaudeModes, providerModes: targetProviderModes } = launcherPermissionKinds(targetAgent, targetLauncher);
+      if (targetProviderModes) {
+        setProviderMode(targetProviderModes.includes(maskPermission) ? maskPermission : "");
+      } else if (targetClaudeModes) {
+        setMode(!targetAgyModes || targetAgyModes.includes(maskPermission) ? maskPermission : "");
+      } else {
+        setMode(maskPermission);
+      }
+    }
   };
 
   // Where it opens, when the machine enables more than one engine (#2576).
@@ -1049,8 +1118,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const effortsKey = efforts.join(" ");
   const effortsSettled = rule !== "listed" || models.list !== undefined || Boolean(models.error);
   useEffect(() => {
-    if (!explicitRoute && !tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
-  }, [effortsKey, effortsSettled, tier, explicitRoute]);
+    if (!explicitRoute && !tier && !selectedMask && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
+  }, [effortsKey, effortsSettled, tier, selectedMask, explicitRoute]);
   // offered with Claude Code whose effort can be set here; grayed when this computer's Claude Code is known to be too old
   const ultracodeShown = !desktopStart && !loadingModels && efforts.length > 0 && ultracodeStartOffered(features, agent);
   // what of the picked preset this launcher can't take, said once its list is in
@@ -1285,6 +1354,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         text: snapshot.text,
         attachments: sent,
         todoId: continuationTodo?.id,
+        mask: selectedMask?.id,
+        maskName: selectedMask?.name,
       });
       if (onStarted) whenStarted(id, onStarted);
       const ids = new Set(snapshot.attachments.map((a) => a.id));
@@ -1626,6 +1697,88 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 setPickedSetup("");
               }}
             />
+          )}
+          {masks.length > 0 && (
+            <div data-testid="new-agent-masks">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-ink-2">{t("agent-masks.picker_label")}</span>
+                <button
+                  type="button"
+                  data-testid="new-agent-manage-masks"
+                  onClick={() => {
+                    dismiss();
+                    navigate("/settings?tab=agents#agents-masks");
+                  }}
+                  className="text-submeta text-accent-ink hover:underline"
+                >
+                  {t("agent-masks.picker_manage")}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {masks.map((m) => {
+                  const active = selectedMask?.id === m.id;
+                  const colors = maskColorClasses(m.color);
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-mask-chip={m.id}
+                      aria-pressed={active}
+                      onClick={() => applyMask(m)}
+                      className={cx(
+                        "flex h-8 items-center gap-1.5 rounded-control px-2.5 text-[12.5px] whitespace-nowrap transition-[background-color,box-shadow,color]",
+                        active
+                          ? "bg-ink font-medium text-surface"
+                          : "bg-surface text-ink-2 shadow-btn hover:bg-hover hover:text-ink",
+                      )}
+                    >
+                      <span className={cx("size-2 shrink-0 rounded-full", colors.dot)} />
+                      <Icon name={maskIconName(m.icon)} size={13} className="shrink-0" />
+                      <span>{m.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedMask && (
+                <div
+                  data-testid="new-agent-active-mask"
+                  className="mt-2 flex items-start gap-2.5 rounded-control bg-inset px-3 py-2 shadow-hairline"
+                >
+                  <span
+                    className={cx(
+                      "mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-control",
+                      maskColorClasses(selectedMask.color).badge,
+                    )}
+                  >
+                    <Icon name={maskIconName(selectedMask.icon)} size={13} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-label font-medium text-ink">
+                      {t("agent-masks.wearing_mask", { name: selectedMask.name })}
+                    </div>
+                    {(selectedMask.description || selectedMask.skills.length > 0 || selectedMask.readonly) && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-submeta text-ink-3">
+                        {selectedMask.description && <span className="truncate">{selectedMask.description}</span>}
+                        {selectedMask.skills.length > 0 && (
+                          <Pill tone="accent">{t("agent-masks.pill_skills_count", { count: selectedMask.skills.length })}</Pill>
+                        )}
+                        {selectedMask.readonly && (
+                          <Pill tone="orange">{t("agent-masks.pill_readonly")}</Pill>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    tone="quiet"
+                    size="sm"
+                    onClick={clearMask}
+                    testId="new-agent-clear-mask"
+                  >
+                    {t("agent-masks.clear_mask")}
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
           <Field label={t("newagent.computer")}>
             <div className="flex flex-wrap gap-1.5">
