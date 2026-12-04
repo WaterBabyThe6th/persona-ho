@@ -35,6 +35,7 @@ export function phoneTabOf(route: Route, main?: string, showMessages = false): P
     case "persona":
       return !route.sid || route.sid === main ? "assistant" : undefined;
     case "agent-list":
+    case "agent-tree":
       return "agents";
     case "messages":
       return showMessages && route.path.length === 0 ? "messages" : undefined;

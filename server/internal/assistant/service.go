@@ -677,6 +677,7 @@ func New(o Options) *Service {
 	s.taskLinkRoutes()
 	s.agentRoutes()
 	s.agentMaskRoutes()
+	s.agentTreeRoutes()
 	s.sessionReviewRoutes()
 	s.workspaceBoardRoutes()
 	s.navigationRoutes() // navigation.go: the page the apps open on

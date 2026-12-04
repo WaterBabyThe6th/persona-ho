@@ -1,5 +1,7 @@
 {
   "new_agent": "新建 Agent",
   "title": "Agents",
+  "view_list": "列表",
+  "view_tree": "树状",
   "no_computers_body": "Agent 会在你的电脑上为你执行任务。添加一台电脑后，即可在这里实时查看工作进展并随时介入。"
 }

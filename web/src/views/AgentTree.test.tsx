@@ -1,0 +1,492 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
+import enAgentTree from "../i18n/locales/en/agent-tree.json";
+import jaAgentTree from "../i18n/locales/ja/agent-tree.json";
+import zhAgentTree from "../i18n/locales/zh-Hans/agent-tree.json";
+import enAgentsPage from "../i18n/locales/en/agentspage.json";
+import jaAgentsPage from "../i18n/locales/ja/agentspage.json";
+import zhAgentsPage from "../i18n/locales/zh-Hans/agentspage.json";
+import startupNamespaces from "../i18n/startup-namespaces.json";
+import {
+  collectExpandableIds,
+  filterAgentTree,
+  findNodePath,
+  maskColorClass,
+  nodeRoute,
+  type AgentTreeNode,
+  type AgentTreeResponse,
+} from "../lib/agent-tree";
+import { href, parse } from "../lib/router";
+
+const mockApi = vi.fn();
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    api: (...args: unknown[]) => mockApi(...args),
+  };
+});
+vi.mock("./ShellSwitch", () => ({
+  ShellHeaderSlots: ({ end }: { end?: React.ReactNode }) => <div data-testid="header-end">{end}</div>,
+}));
+vi.mock("./agents/AgentsAdd", () => ({
+  AgentsAdd: () => <button type="button" data-testid="mock-new-agent">+</button>,
+}));
+vi.mock("../lib/manager-choice", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/manager-choice")>();
+  return {
+    ...actual,
+    useChosenManager: () => null,
+  };
+});
+
+import { AgentTree } from "./AgentTree";
+import { phoneTabOf } from "./PhoneTabBar";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function sampleTree(includeDone = false): AgentTreeResponse {
+  const leafBackend: AgentTreeNode = {
+    id: "agent:m1/s-backend",
+    kind: "agent",
+    machine_id: "m1",
+    session_id: "s-backend",
+    parent_id: "agent:m1/s-req3",
+    depth: 3,
+    title: "Backend Tree API",
+    cwd: "/srv/persona/server",
+    mask_id: "backend-go",
+    mask_name: "Go Backend",
+    mask_icon: "code",
+    mask_color: "green",
+    launcher: "agy",
+    model: "gemini-4-neon-high",
+    effort: "high",
+    status: "working",
+    current_activity: "Running go test ./internal/assistant",
+    output_preview: "PASS ok github.com/persona/server/internal/assistant 0.42s",
+    todo_id: "todo_backend",
+    todo_title: "Implement GET /api/v1/agents/tree",
+    updated_at: new Date().toISOString(),
+    child_count: 0,
+    active_child_count: 0,
+    descendant_count: 0,
+    active_descendant_count: 0,
+    children: [],
+  };
+
+  const leafQa: AgentTreeNode = {
+    id: "agent:m1/s-qa",
+    kind: "agent",
+    machine_id: "m1",
+    session_id: "s-qa",
+    parent_id: "agent:m1/s-req3",
+    depth: 3,
+    title: "QA Verification",
+    cwd: "/srv/persona/web",
+    mask_id: "qa-auditor",
+    mask_name: "QA Auditor",
+    mask_icon: "shield",
+    mask_color: "orange",
+    launcher: "agy",
+    model: "gemini-4-neon-high",
+    status: "needs_user",
+    current_activity: "Waiting for approval on screenshot diff",
+    output_preview: "Needs confirmation on dark-mode contrast",
+    updated_at: new Date().toISOString(),
+    child_count: 0,
+    active_child_count: 0,
+    descendant_count: 0,
+    active_descendant_count: 0,
+    children: [],
+  };
+
+  const leafDone: AgentTreeNode = {
+    id: "agent:m1/s-done",
+    kind: "agent",
+    machine_id: "m1",
+    session_id: "s-done",
+    parent_id: "agent:m1/s-req3",
+    depth: 3,
+    title: "Schema Migration",
+    cwd: "/srv/persona/server/migrations",
+    mask_id: "db-admin",
+    mask_name: "DB Admin",
+    mask_icon: "layers",
+    mask_color: "purple",
+    status: "done",
+    current_activity: "Completed migration 042",
+    output_preview: "Migration applied cleanly",
+    updated_at: new Date().toISOString(),
+    child_count: 0,
+    active_child_count: 0,
+    descendant_count: 0,
+    active_descendant_count: 0,
+    children: [],
+  };
+
+  const req3Children = includeDone ? [leafBackend, leafQa, leafDone] : [leafBackend, leafQa];
+
+  const req3Leader: AgentTreeNode = {
+    id: "agent:m1/s-req3",
+    kind: "agent",
+    machine_id: "m1",
+    session_id: "s-req3",
+    parent_id: "conv:c-persona",
+    depth: 2,
+    title: "Req3 Leader",
+    cwd: "/srv/persona",
+    mask_id: "task-leader",
+    mask_name: "Task Leader",
+    mask_icon: "spark",
+    mask_color: "blue",
+    launcher: "agy",
+    model: "gemini-4-neon-high",
+    status: "idle",
+    current_activity: "Supervising 2 child agents",
+    output_preview: "Backend and QA dispatched in parallel",
+    updated_at: new Date().toISOString(),
+    child_count: req3Children.length,
+    active_child_count: 2,
+    descendant_count: req3Children.length,
+    active_descendant_count: 2,
+    children: req3Children,
+  };
+
+  const convNode: AgentTreeNode = {
+    id: "conv:c-persona",
+    kind: "conversation",
+    machine_id: "hub-1",
+    session_id: "c-persona",
+    parent_id: "root",
+    depth: 1,
+    title: "Persona Self-Iteration",
+    status: "idle",
+    current_activity: "Coordinating Round 3",
+    output_preview: "Round 3 tree view started",
+    updated_at: new Date().toISOString(),
+    child_count: 1,
+    active_child_count: 1,
+    descendant_count: 1 + req3Children.length,
+    active_descendant_count: 2,
+    children: [req3Leader],
+  };
+
+  return {
+    root: {
+      id: "root",
+      kind: "root",
+      depth: 0,
+      title: "Me (Root)",
+      status: "working",
+      child_count: 1,
+      active_child_count: 1,
+      descendant_count: 2 + req3Children.length,
+      active_descendant_count: 2,
+      children: [convNode],
+    },
+    summary: {
+      total: 2 + req3Children.length,
+      working: 1,
+      waiting: 0,
+      needs_user: 1,
+      idle: 2,
+      done: includeDone ? 1 : 0,
+    },
+    generated_at: new Date().toISOString(),
+  };
+}
+
+function emptyTree(): AgentTreeResponse {
+  return {
+    root: {
+      id: "root",
+      kind: "root",
+      depth: 0,
+      title: "Me (Root)",
+      status: "idle",
+      child_count: 0,
+      active_child_count: 0,
+      descendant_count: 0,
+      active_descendant_count: 0,
+      children: [],
+    },
+    summary: { total: 0, working: 0, waiting: 0, needs_user: 0, idle: 0, done: 0 },
+    generated_at: new Date().toISOString(),
+  };
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe("agent-tree pure helpers and routing", () => {
+  it("parses and formats /agents/tree route and maps phone tab to agents", () => {
+    expect(parse("/agents/tree")).toEqual({ name: "agent-tree" });
+    expect(href({ name: "agent-tree" })).toBe("/agents/tree");
+    expect(parse("/agents/archived")).toEqual({ name: "agent-archives" });
+    expect(parse("/agents")).toEqual({ name: "agent-list" });
+    expect(phoneTabOf({ name: "agent-tree" })).toBe("agents");
+  });
+
+  it("preserves ancestor paths and marks ancestors for auto-expansion when filtering by status or query", () => {
+    const tree = sampleTree(true).root;
+    const workingOnly = filterAgentTree(tree, { status: "working", query: "" });
+    expect(workingOnly.matchedIds.has("agent:m1/s-backend")).toBe(true);
+    expect(workingOnly.matchedIds.has("conv:c-persona")).toBe(false);
+    // Ancestors are preserved up to root even though their own status is idle.
+    expect(workingOnly.root.children.map((n) => n.id)).toEqual(["conv:c-persona"]);
+    expect(workingOnly.root.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-req3"]);
+    expect(workingOnly.root.children[0]!.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-backend"]);
+    expect(workingOnly.autoExpandIds.has("root")).toBe(true);
+    expect(workingOnly.autoExpandIds.has("conv:c-persona")).toBe(true);
+    expect(workingOnly.autoExpandIds.has("agent:m1/s-req3")).toBe(true);
+
+    const byCwd = filterAgentTree(tree, { status: "all", query: "migrations" });
+    expect(byCwd.matchedIds.has("agent:m1/s-done")).toBe(true);
+    expect(byCwd.root.children[0]!.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-done"]);
+  });
+
+  it("computes breadcrumb paths, expandable IDs, routes, and mask color classes", () => {
+    const tree = sampleTree(false).root;
+    const path = findNodePath(tree, "agent:m1/s-backend");
+    expect(path.map((n) => n.id)).toEqual(["root", "conv:c-persona", "agent:m1/s-req3", "agent:m1/s-backend"]);
+    expect(collectExpandableIds(tree)).toEqual(["root", "conv:c-persona", "agent:m1/s-req3"]);
+
+    expect(nodeRoute(path[0]!)).toBeNull();
+    expect(nodeRoute(path[1]!)).toEqual({ name: "persona", sid: "c-persona", mid: "hub-1" });
+    expect(nodeRoute(path[3]!)).toEqual({ name: "session", mid: "m1", sid: "s-backend" });
+    expect(maskColorClass("emerald")).toBe("at-mask--emerald");
+    expect(maskColorClass("unknown")).toBe("at-mask--blue");
+  });
+});
+
+describe("AgentTree view", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    mockApi.mockReset();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    history.replaceState(null, "", "/agents/tree");
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    history.replaceState(null, "", "/");
+  });
+
+  it("renders root node, summary chips, nested nodes, expand/collapse, and Expand All / Collapse All", async () => {
+    mockApi.mockResolvedValue(sampleTree(false));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const rootRow = host.querySelector('[data-testid="tree-root-row"]');
+    expect(rootRow?.textContent).toContain(t("agent-tree.root_label"));
+    expect(host.querySelector('[data-testid="summary-working"]')?.textContent).toContain("1");
+    expect(host.querySelector('[data-testid="summary-attention"]')?.textContent).toContain("1");
+    expect(host.querySelector('[data-testid="summary-total"]')?.textContent).toContain("4");
+
+    // Depth 0, 1, 2 start expanded so depth 3 leaves are visible immediately.
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).not.toBeNull();
+
+    // Collapse single branch (Req3 Leader).
+    const toggleReq3 = host.querySelector<HTMLButtonElement>('[data-testid="tree-toggle-agent:m1/s-req3"]')!;
+    await act(async () => toggleReq3.click());
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).toBeNull();
+
+    // Expand All brings depth 3 back.
+    const expandAll = host.querySelector<HTMLButtonElement>('[data-testid="tree-expand-all"]')!;
+    await act(async () => expandAll.click());
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
+
+    // Collapse All hides everything under root.
+    const collapseAll = host.querySelector<HTMLButtonElement>('[data-testid="tree-collapse-all"]')!;
+    await act(async () => collapseAll.click());
+    expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).toBeNull();
+  });
+
+  it("renders mask badges, depth tags (D1/D2/D3), runtime tags, and inline activity & output previews", async () => {
+    mockApi.mockResolvedValue(sampleTree(false));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    expect(host.querySelector('[data-testid="tree-depth-conv:c-persona"]')?.textContent).toBe("D1");
+    expect(host.querySelector('[data-testid="tree-depth-agent:m1/s-req3"]')?.textContent).toBe("D2");
+    expect(host.querySelector('[data-testid="tree-depth-agent:m1/s-backend"]')?.textContent).toBe("D3");
+
+    const backendMask = host.querySelector('[data-testid="tree-mask-agent:m1/s-backend"]');
+    expect(backendMask?.textContent).toContain("Go Backend");
+    expect(backendMask?.className).toContain("at-mask--green");
+
+    const backendRow = host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')!;
+    expect(backendRow.textContent).toContain("agy · gemini-4-neon-high (high)");
+    expect(backendRow.textContent).toContain("Running go test ./internal/assistant");
+    expect(backendRow.textContent).toContain("PASS ok github.com/persona/server/internal/assistant 0.42s");
+  });
+
+  it("filters by status while preserving ancestor path and fetches include_done=1 for Done filter", async () => {
+    mockApi.mockImplementation((path: string) =>
+      Promise.resolve(sampleTree(path.includes("include_done=1"))),
+    );
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    // Filter to Attention (needs_user): keeps idle ancestors up to root and hides working backend leaf.
+    const attentionBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-filter-needs_user"]')!;
+    await act(async () => attentionBtn.click());
+    expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-req3"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).toBeNull();
+
+    // Clicking Done triggers fetch with include_done=1 and shows the completed leaf with its ancestors.
+    const doneBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-filter-done"]')!;
+    await act(async () => doneBtn.click());
+    await flush();
+    expect(mockApi).toHaveBeenCalledWith("/agents/tree?include_done=1", expect.any(Object));
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-done"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).not.toBeNull();
+  });
+
+  it("auto-expands matching branches on live search across title, mask, activity, output, and cwd", async () => {
+    mockApi.mockResolvedValue(sampleTree(false));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    // Collapse all branches first so search must auto-expand the matching path.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tree-collapse-all"]')!.click();
+    });
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).toBeNull();
+
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="tree-search-input"]')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(searchInput, "QA Auditor");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Ancestor chain auto-expanded and matching QA leaf is visible; non-matching backend leaf is filtered out.
+    expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-req3"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).toBeNull();
+  });
+
+  it("opens detail panel with breadcrumbs & output preview and navigates on Open Session for agent and conversation", async () => {
+    mockApi.mockResolvedValue(sampleTree(false));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    // Click agent node -> detail panel shows full breadcrumb path and output preview.
+    const backendRow = host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-backend"]')!;
+    await act(async () => backendRow.click());
+
+    const crumbs = host.querySelector('[data-testid="tree-detail-breadcrumbs"]');
+    expect(crumbs?.textContent).toContain(t("agent-tree.root_label"));
+    expect(crumbs?.textContent).toContain("Persona Self-Iteration");
+    expect(crumbs?.textContent).toContain("Req3 Leader");
+    expect(crumbs?.textContent).toContain("Backend Tree API");
+    expect(host.querySelector('[data-testid="tree-detail-output"]')?.textContent).toContain(
+      "PASS ok github.com/persona/server/internal/assistant 0.42s",
+    );
+
+    const openBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-open-session-btn"]')!;
+    await act(async () => openBtn.click());
+    expect(location.pathname).toBe("/s/m1/s-backend");
+
+    // Reset location and click conversation node -> Open Session navigates to /persona/{sid}.
+    history.replaceState(null, "", "/agents/tree");
+    const convRow = host.querySelector<HTMLDivElement>('[data-testid="tree-node-conv:c-persona"]')!;
+    await act(async () => convRow.click());
+    const openConvBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-open-session-btn"]')!;
+    await act(async () => openConvBtn.click());
+    expect(location.pathname).toBe("/persona/c-persona");
+    expect(location.search).toBe("?machine=hub-1");
+  });
+
+  it("shows empty tree state and no-search-results state with clear filters", async () => {
+    mockApi.mockResolvedValueOnce(emptyTree());
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tree-empty-state"]')).not.toBeNull();
+
+    // Re-render with populated tree and search for a non-matching term.
+    act(() => root.unmount());
+    root = createRoot(host);
+    mockApi.mockResolvedValue(sampleTree(false));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="tree-search-input"]')!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(searchInput, "definitely-no-match-xyz");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="tree-empty-filter"]')).not.toBeNull();
+
+    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-empty-filter"] button')!;
+    await act(async () => clearBtn.click());
+    expect(host.querySelector('[data-testid="tree-empty-filter"]')).toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
+  });
+});
+
+describe("agent-tree i18n completeness and startup-budget isolation", () => {
+  it("keeps en, zh-Hans, and ja agent-tree.json and agentspage.json complete with identical keys", () => {
+    const enTreeKeys = Object.keys(enAgentTree).sort();
+    expect(Object.keys(zhAgentTree).sort()).toEqual(enTreeKeys);
+    expect(Object.keys(jaAgentTree).sort()).toEqual(enTreeKeys);
+    for (const [lang, catalog] of [
+      ["en", enAgentTree],
+      ["zh-Hans", zhAgentTree],
+      ["ja", jaAgentTree],
+    ] as const) {
+      for (const [key, value] of Object.entries(catalog)) {
+        expect(value.trim(), `${lang}/agent-tree.json:${key}`).not.toBe("");
+      }
+    }
+
+    const enPageKeys = Object.keys(enAgentsPage).sort();
+    expect(Object.keys(zhAgentsPage).sort()).toEqual(enPageKeys);
+    expect(Object.keys(jaAgentsPage).sort()).toEqual(enPageKeys);
+    expect(enAgentsPage.view_list.trim()).not.toBe("");
+    expect(enAgentsPage.view_tree.trim()).not.toBe("");
+  });
+
+  it("keeps agent-tree namespace completely out of startup-namespaces.json", () => {
+    const leaked = startupNamespaces.filter(
+      (entry) => entry === "agent-tree" || entry.startsWith("agent-tree."),
+    );
+    expect(leaked).toEqual([]);
+    expect(startupNamespaces).toContain("agentspage.view_list");
+    expect(startupNamespaces).toContain("agentspage.view_tree");
+  });
+});

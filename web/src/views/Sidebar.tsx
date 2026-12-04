@@ -156,6 +156,14 @@ function PinnedAgentsButton({ onNavigate }: { onNavigate?: () => void }) {
   const hasPinned = useStore((s) => (s.pins?.sessions.length ?? 0) > 0);
   return hasPinned ? <Suspense fallback={null}><PinnedQuickChip onNavigate={onNavigate} className={PIN_BUTTON} countClassName={TITLE_COUNT} /></Suspense> : null;
 }
+function AgentTreeButton({ active, go }: { active: boolean; go: GoFn }) {
+  const label = t("agentspage.view_tree");
+  return (
+    <a href={href({ name: "agent-tree" })} onClick={go({ name: "agent-tree" })} title={label} aria-label={label} aria-current={active ? "page" : undefined} data-testid="agents-tree-entry" className={cx(PIN_BUTTON, active ? "bg-hover text-ink" : "text-ink-3")}>
+      <Icon name="branch" size={12} stroke={2} />
+    </a>
+  );
+}
 // Menus and edit controls load on intent; the ordinary sidebar keeps its first-screen budget (#12017).
 const ConversationRowMenu = lazy(() => import("./ConversationRowMenu"));
 const SidebarTagGroups = lazy(() => import("./SidebarTagGroups"));
@@ -1010,6 +1018,7 @@ function HighlightsAgentsBlock({
             ) : (
               <span className={AGENTS_TITLE}>Agents</span>
             )}
+            {!folded && <AgentTreeButton active={activeKey === "agent-tree"} go={go} />}
             {listItems.length > 0 && <ListMenuButton open={Boolean(listMenu.anchor)} onClick={listMenu.open} />}
             {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
           </div>
@@ -1398,6 +1407,7 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
       )}
       {folded && <StateTally counts={tallyCounts} />}
       {!folded && <PinnedAgentsButton onNavigate={onNavigate} />}
+      {!folded && <AgentTreeButton active={activeKey === "agent-tree"} go={go} />}
       {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
       <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
       {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
@@ -1872,6 +1882,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         )}
         {folded && <SessionTally sessions={live} folded />}
         {!folded && <PinnedAgentsButton onNavigate={onNavigate} />}
+        {!folded && <AgentTreeButton active={activeKey === "agent-tree"} go={go} />}
         {!folded && <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />}
         {/* Filter and fold all are rows of the ⋯ (2026-12-02), which carries the filters' count (#6589) */}
         <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />

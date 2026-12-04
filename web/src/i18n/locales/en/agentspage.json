@@ -1,5 +1,7 @@
 {
   "new_agent": "New agent",
   "title": "Agents",
+  "view_list": "List",
+  "view_tree": "Tree",
   "no_computers_body": "Agents work on your computers. Add one to watch them work here and step in any time."
 }
