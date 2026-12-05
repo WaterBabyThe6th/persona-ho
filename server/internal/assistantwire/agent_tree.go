@@ -63,15 +63,17 @@ type AgentTreeResponse struct {
 }
 
 // AgentTreeSummary counts all non-root nodes in the returned agent directory tree by status.
+// When include_done is false, HiddenDone records how many completed nodes were pruned from the tree.
 type AgentTreeSummary struct {
-	Total     int `json:"total"`
-	Working   int `json:"working"`
-	Waiting   int `json:"waiting"`
-	NeedsUser int `json:"needs_user"`
-	Idle      int `json:"idle"`
-	Done      int `json:"done"`
-	Error     int `json:"error,omitempty"`
-	Offline   int `json:"offline,omitempty"`
+	Total      int `json:"total"`
+	Working    int `json:"working"`
+	Waiting    int `json:"waiting"`
+	NeedsUser  int `json:"needs_user"`
+	Idle       int `json:"idle"`
+	Done       int `json:"done"`
+	HiddenDone int `json:"hidden_done,omitempty"`
+	Error      int `json:"error,omitempty"`
+	Offline    int `json:"offline,omitempty"`
 }
 
 // AgentTreeNode is a single node in the authoritative agent directory tree.

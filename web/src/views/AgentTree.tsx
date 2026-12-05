@@ -50,7 +50,7 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
   const [error, setError] = useState("");
   const [statusFilter, setStatusFilter] = useState<TreeStatusFilter>("all");
   const [query, setQuery] = useState("");
-  const [includeDone, setIncludeDone] = useState(false);
+  const [includeDone, setIncludeDone] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -224,14 +224,32 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
 
   const workingCount = (summary?.working ?? 0) + (summary?.waiting ?? 0);
   const attentionCount = (summary?.needs_user ?? 0) + (summary?.error ?? 0);
-  const doneCount = summary?.done ?? 0;
+  const idleCount = (summary?.idle ?? 0) + (summary?.offline ?? 0);
+  const hiddenDoneCount = summary?.hidden_done ?? 0;
+  const doneCount = (summary?.done ?? 0) + hiddenDoneCount;
+  const hasHiddenDone = !includeDone && hiddenDoneCount > 0;
   const totalCount = summary?.total ?? totalInSource;
 
-  const filterOptions: { id: TreeStatusFilter; label: string; count: number; tone?: string }[] = [
+  const filterOptions: {
+    id: TreeStatusFilter;
+    label: string;
+    count: number;
+    tone?: string;
+    title?: string;
+    hint?: string;
+  }[] = [
     { id: "all", label: t("agent-tree.filter_all"), count: totalCount },
     { id: "working", label: t("agent-tree.filter_working"), count: workingCount, tone: "at-pill--working" },
     { id: "needs_user", label: t("agent-tree.filter_needs_user"), count: attentionCount, tone: "at-pill--attention" },
-    { id: "done", label: t("agent-tree.filter_done"), count: doneCount },
+    { id: "idle", label: t("agent-tree.filter_idle"), count: idleCount, tone: "at-pill--idle" },
+    {
+      id: "done",
+      label: t("agent-tree.filter_done"),
+      count: doneCount,
+      tone: hasHiddenDone ? "at-pill--done-hidden" : undefined,
+      title: hasHiddenDone ? t("agent-tree.filter_done_hidden_hint", { count: hiddenDoneCount }) : undefined,
+      hint: hasHiddenDone ? t("agent-tree.filter_done_hidden_tag") : undefined,
+    },
   ];
 
   const renderBranch = (nodes: AgentTreeNode[]): React.ReactNode =>
@@ -443,12 +461,19 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
               key={opt.id}
               type="button"
               data-testid={`tree-filter-${opt.id}`}
+              data-hidden-done={opt.id === "done" && hasHiddenDone ? hiddenDoneCount : undefined}
               aria-pressed={statusFilter === opt.id}
+              title={opt.title}
               className={cx("at-pill", opt.tone, statusFilter === opt.id && "at-pill--active")}
               onClick={() => handleFilterClick(opt.id)}
             >
               <span>{opt.label}</span>
               <span className="at-pill-count">{opt.count}</span>
+              {opt.hint && (
+                <span className="at-pill-hint" data-testid="tree-filter-done-hidden-tag">
+                  {opt.hint}
+                </span>
+              )}
             </button>
           ))}
         </div>

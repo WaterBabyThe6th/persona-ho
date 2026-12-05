@@ -16,7 +16,7 @@ export type AgentTreeNodeStatus =
   | "error"
   | "offline";
 
-export type TreeStatusFilter = "all" | "working" | "needs_user" | "done";
+export type TreeStatusFilter = "all" | "working" | "needs_user" | "idle" | "done";
 
 export interface AgentTreeSummary {
   total: number;
@@ -25,6 +25,7 @@ export interface AgentTreeSummary {
   needs_user: number;
   idle: number;
   done: number;
+  hidden_done?: number;
   error?: number;
   offline?: number;
 }
@@ -125,6 +126,8 @@ export function matchesTreeStatus(status: AgentTreeNodeStatus, filter: TreeStatu
       return status === "working" || status === "waiting";
     case "needs_user":
       return status === "needs_user" || status === "error";
+    case "idle":
+      return status === "idle" || status === "offline";
     case "done":
       return status === "done";
   }

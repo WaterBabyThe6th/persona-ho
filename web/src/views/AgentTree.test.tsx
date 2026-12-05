@@ -49,7 +49,26 @@ import { phoneTabOf } from "./PhoneTabBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function sampleTree(includeDone = false): AgentTreeResponse {
+function sampleTree(includeDone = true): AgentTreeResponse {
+  const leafIdleChild: AgentTreeNode = {
+    id: "agent:m1/s-idle-sub",
+    kind: "agent",
+    machine_id: "m1",
+    session_id: "s-idle-sub",
+    parent_id: "agent:m1/s-backend",
+    depth: 4,
+    title: "Idle Helper",
+    cwd: "/srv/persona/server",
+    status: "idle",
+    current_activity: "Standing by",
+    updated_at: new Date().toISOString(),
+    child_count: 0,
+    active_child_count: 0,
+    descendant_count: 0,
+    active_descendant_count: 0,
+    children: [],
+  };
+
   const leafBackend: AgentTreeNode = {
     id: "agent:m1/s-backend",
     kind: "agent",
@@ -72,11 +91,11 @@ function sampleTree(includeDone = false): AgentTreeResponse {
     todo_id: "todo_backend",
     todo_title: "Implement GET /api/v1/agents/tree",
     updated_at: new Date().toISOString(),
-    child_count: 0,
+    child_count: 1,
     active_child_count: 0,
-    descendant_count: 0,
+    descendant_count: 1,
     active_descendant_count: 0,
-    children: [],
+    children: [leafIdleChild],
   };
 
   const leafQa: AgentTreeNode = {
@@ -152,7 +171,7 @@ function sampleTree(includeDone = false): AgentTreeResponse {
     updated_at: new Date().toISOString(),
     child_count: req3Children.length,
     active_child_count: 2,
-    descendant_count: req3Children.length,
+    descendant_count: req3Children.length + 1,
     active_descendant_count: 2,
     children: req3Children,
   };
@@ -171,7 +190,7 @@ function sampleTree(includeDone = false): AgentTreeResponse {
     updated_at: new Date().toISOString(),
     child_count: 1,
     active_child_count: 1,
-    descendant_count: 1 + req3Children.length,
+    descendant_count: 2 + req3Children.length,
     active_descendant_count: 2,
     children: [req3Leader],
   };
@@ -185,17 +204,18 @@ function sampleTree(includeDone = false): AgentTreeResponse {
       status: "working",
       child_count: 1,
       active_child_count: 1,
-      descendant_count: 2 + req3Children.length,
+      descendant_count: 3 + req3Children.length,
       active_descendant_count: 2,
       children: [convNode],
     },
     summary: {
-      total: 2 + req3Children.length,
+      total: 3 + req3Children.length,
       working: 1,
       waiting: 0,
       needs_user: 1,
-      idle: 2,
+      idle: 3,
       done: includeDone ? 1 : 0,
+      ...(includeDone ? {} : { hidden_done: 1 }),
     },
     generated_at: new Date().toISOString(),
   };
@@ -249,6 +269,16 @@ describe("agent-tree pure helpers and routing", () => {
     expect(workingOnly.autoExpandIds.has("conv:c-persona")).toBe(true);
     expect(workingOnly.autoExpandIds.has("agent:m1/s-req3")).toBe(true);
 
+    const idleOnly = filterAgentTree(tree, { status: "idle", query: "" });
+    expect(idleOnly.matchedIds.has("conv:c-persona")).toBe(true);
+    expect(idleOnly.matchedIds.has("agent:m1/s-req3")).toBe(true);
+    expect(idleOnly.matchedIds.has("agent:m1/s-idle-sub")).toBe(true);
+    // Working parent is preserved as context ancestor for its idle child and marked for auto-expand.
+    expect(idleOnly.matchedIds.has("agent:m1/s-backend")).toBe(false);
+    expect(idleOnly.autoExpandIds.has("agent:m1/s-backend")).toBe(true);
+    expect(idleOnly.root.children[0]!.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-backend"]);
+    expect(idleOnly.root.children[0]!.children[0]!.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-idle-sub"]);
+
     const byCwd = filterAgentTree(tree, { status: "all", query: "migrations" });
     expect(byCwd.matchedIds.has("agent:m1/s-done")).toBe(true);
     expect(byCwd.root.children[0]!.children[0]!.children.map((n) => n.id)).toEqual(["agent:m1/s-done"]);
@@ -258,7 +288,7 @@ describe("agent-tree pure helpers and routing", () => {
     const tree = sampleTree(false).root;
     const path = findNodePath(tree, "agent:m1/s-backend");
     expect(path.map((n) => n.id)).toEqual(["root", "conv:c-persona", "agent:m1/s-req3", "agent:m1/s-backend"]);
-    expect(collectExpandableIds(tree)).toEqual(["root", "conv:c-persona", "agent:m1/s-req3"]);
+    expect(collectExpandableIds(tree)).toEqual(["root", "conv:c-persona", "agent:m1/s-req3", "agent:m1/s-backend"]);
 
     expect(nodeRoute(path[0]!)).toBeNull();
     expect(nodeRoute(path[1]!)).toEqual({ name: "persona", sid: "c-persona", mid: "hub-1" });
@@ -286,32 +316,49 @@ describe("AgentTree view", () => {
     history.replaceState(null, "", "/");
   });
 
-  it("renders root node, summary chips, nested nodes, expand/collapse, and Expand All / Collapse All", async () => {
-    mockApi.mockResolvedValue(sampleTree(false));
+  it("defaults to includeDone=true (?include_done=1), renders root/summary/nested nodes, and supports expand/collapse", async () => {
+    mockApi.mockImplementation((path: string) =>
+      Promise.resolve(sampleTree(path.includes("include_done=1"))),
+    );
     await act(async () => {
       root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
     });
     await flush();
 
+    // Default initial fetch includes completed nodes so the full hierarchy is immediately visible.
+    expect(mockApi).toHaveBeenCalledWith("/agents/tree?include_done=1", expect.any(Object));
+    const includeDoneToggle = host.querySelector<HTMLInputElement>('[data-testid="tree-include-done"]')!;
+    expect(includeDoneToggle.checked).toBe(true);
+
     const rootRow = host.querySelector('[data-testid="tree-root-row"]');
     expect(rootRow?.textContent).toContain(t("agent-tree.root_label"));
     expect(host.querySelector('[data-testid="summary-working"]')?.textContent).toContain("1");
     expect(host.querySelector('[data-testid="summary-attention"]')?.textContent).toContain("1");
-    expect(host.querySelector('[data-testid="summary-total"]')?.textContent).toContain("4");
+    expect(host.querySelector('[data-testid="summary-total"]')?.textContent).toContain("6");
 
-    // Depth 0, 1, 2 start expanded so depth 3 leaves are visible immediately.
+    // All 5 filter pills reconcile with summary.total (1 + 1 + 3 + 1 = 6).
+    expect(host.querySelector('[data-testid="tree-filter-all"] .at-pill-count')?.textContent).toBe("6");
+    expect(host.querySelector('[data-testid="tree-filter-working"] .at-pill-count')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tree-filter-needs_user"] .at-pill-count')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tree-filter-idle"] .at-pill-count')?.textContent).toBe("3");
+    expect(host.querySelector('[data-testid="tree-filter-done"] .at-pill-count')?.textContent).toBe("1");
+    expect(host.querySelector('[data-testid="tree-filter-done-hidden-tag"]')).toBeNull();
+
+    // Depth 0, 1, 2 start expanded so depth 3 leaves (including done leaf) are visible immediately.
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-done"]')).not.toBeNull();
 
     // Collapse single branch (Req3 Leader).
     const toggleReq3 = host.querySelector<HTMLButtonElement>('[data-testid="tree-toggle-agent:m1/s-req3"]')!;
     await act(async () => toggleReq3.click());
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).toBeNull();
 
-    // Expand All brings depth 3 back.
+    // Expand All brings depth 3 and 4 back.
     const expandAll = host.querySelector<HTMLButtonElement>('[data-testid="tree-expand-all"]')!;
     await act(async () => expandAll.click());
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-idle-sub"]')).not.toBeNull();
 
     // Collapse All hides everything under root.
     const collapseAll = host.querySelector<HTMLButtonElement>('[data-testid="tree-collapse-all"]')!;
@@ -340,14 +387,30 @@ describe("AgentTree view", () => {
     expect(backendRow.textContent).toContain("PASS ok github.com/persona/server/internal/assistant 0.42s");
   });
 
-  it("filters by status while preserving ancestor path and fetches include_done=1 for Done filter", async () => {
-    mockApi.mockImplementation((path: string) =>
-      Promise.resolve(sampleTree(path.includes("include_done=1"))),
-    );
+  it("filters by idle/attention preserving ancestors, shows done+hidden_done when includeDone=false, and auto-enables includeDone on Done click", async () => {
+    mockApi.mockImplementation((path: string) => {
+      if (path.includes("include_done=1")) {
+        return Promise.resolve(sampleTree(true));
+      }
+      // Simulate 1 visible done ancestor + 2 hidden done leaves when include_done=0.
+      const pruned = sampleTree(false);
+      pruned.summary = { ...pruned.summary, done: 1, hidden_done: 2 };
+      return Promise.resolve(pruned);
+    });
     await act(async () => {
       root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
     });
     await flush();
+
+    // Filter to Idle: keeps idle nodes and preserves working ancestor (s-backend) for idle child (s-idle-sub).
+    const idleBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-filter-idle"]')!;
+    await act(async () => idleBtn.click());
+    expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-req3"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-idle-sub"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).toBeNull();
+    expect(host.querySelector('[data-testid="tree-node-agent:m1/s-done"]')).toBeNull();
 
     // Filter to Attention (needs_user): keeps idle ancestors up to root and hides working backend leaf.
     const attentionBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-filter-needs_user"]')!;
@@ -357,11 +420,31 @@ describe("AgentTree view", () => {
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-qa"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).toBeNull();
 
-    // Clicking Done triggers fetch with include_done=1 and shows the completed leaf with its ancestors.
+    // Uncheck "Include completed": fetches /agents/tree (include_done=0), hides done leaf,
+    // shows done + hidden_done (= 3) in the Done pill with muted styling + tooltip.
+    const includeDoneToggle = host.querySelector<HTMLInputElement>('[data-testid="tree-include-done"]')!;
+    await act(async () => includeDoneToggle.click());
+    await flush();
+    expect(includeDoneToggle.checked).toBe(false);
+    expect(mockApi).toHaveBeenCalledWith("/agents/tree", expect.any(Object));
+
     const doneBtn = host.querySelector<HTMLButtonElement>('[data-testid="tree-filter-done"]')!;
+    expect(doneBtn.querySelector(".at-pill-count")?.textContent).toBe("3");
+    expect(doneBtn.className).toContain("at-pill--done-hidden");
+    expect(doneBtn.getAttribute("data-hidden-done")).toBe("2");
+    expect(doneBtn.title).toBe(t("agent-tree.filter_done_hidden_hint", { count: 2 }));
+    expect(host.querySelector('[data-testid="tree-filter-done-hidden-tag"]')?.textContent).toBe(
+      t("agent-tree.filter_done_hidden_tag"),
+    );
+
+    // Clicking Done automatically re-enables includeDone=true, switches to done filter,
+    // fetches ?include_done=1, removes the muted hidden indicator, and renders the done leaf with ancestors.
     await act(async () => doneBtn.click());
     await flush();
-    expect(mockApi).toHaveBeenCalledWith("/agents/tree?include_done=1", expect.any(Object));
+    expect(includeDoneToggle.checked).toBe(true);
+    expect(doneBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(doneBtn.className).not.toContain("at-pill--done-hidden");
+    expect(host.querySelector('[data-testid="tree-filter-done-hidden-tag"]')).toBeNull();
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-done"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="tree-node-conv:c-persona"]')).not.toBeNull();
   });
@@ -474,6 +557,9 @@ describe("agent-tree i18n completeness and startup-budget isolation", () => {
       }
     }
 
+    for (const requiredKey of ["filter_idle", "filter_done_hidden_tag", "filter_done_hidden_hint"] as const) {
+      expect(enTreeKeys).toContain(requiredKey);
+    }
     const enPageKeys = Object.keys(enAgentsPage).sort();
     expect(Object.keys(zhAgentsPage).sort()).toEqual(enPageKeys);
     expect(Object.keys(jaAgentsPage).sort()).toEqual(enPageKeys);

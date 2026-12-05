@@ -158,6 +158,30 @@
   color: var(--green);
 }
 
+.at-pill--idle.at-pill--active {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.at-pill--done-hidden {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--inset) 70%, transparent);
+  color: var(--ink-3);
+}
+
+.at-pill--done-hidden:hover {
+  border-color: var(--ink-3);
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.at-pill-hint {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
 .at-pill-count {
   font-size: 11px;
   font-variant-numeric: tabular-nums;

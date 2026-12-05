@@ -408,12 +408,51 @@ func TestAgentTreeIncludeDonePruningAndAncestorPreservation(t *testing.T) {
 		},
 		{
 			MachineID:       "m1",
+			SessionID:       "done-sibling",
+			Title:           "Done Sibling Under Done Parent",
+			ParentSessionID: "done-parent",
+			Archived:        true,
+			Status:          proto.StatusDone,
+			State:           proto.StateIdle,
+			UpdatedAt:       doneAt,
+		},
+		{
+			MachineID:       "m1",
 			SessionID:       "active-child",
 			Title:           "Still Running Child",
 			ParentSessionID: "done-parent",
 			Status:          proto.StatusWorking,
 			State:           proto.StateWorking,
 			UpdatedAt:       now,
+		},
+		{
+			MachineID: "m1",
+			SessionID: "done-branch",
+			Title:     "Done Branch",
+			Archived:  true,
+			Status:    proto.StatusDone,
+			State:     proto.StateIdle,
+			UpdatedAt: doneAt,
+		},
+		{
+			MachineID:       "m1",
+			SessionID:       "done-subleaf",
+			Title:           "Done Subleaf",
+			ParentSessionID: "done-branch",
+			Archived:        true,
+			Status:          proto.StatusDone,
+			State:           proto.StateIdle,
+			UpdatedAt:       doneAt,
+		},
+		{
+			MachineID: "m1",
+			SessionID: "archived-conv",
+			Assistant: true,
+			Title:     "Archived Conversation",
+			Archived:  true,
+			Status:    proto.StatusIdle,
+			State:     proto.StateIdle,
+			UpdatedAt: doneAt,
 		},
 		deleted,
 	}
@@ -444,19 +483,26 @@ func TestAgentTreeIncludeDonePruningAndAncestorPreservation(t *testing.T) {
 	s.todos.mu.Unlock()
 
 	// Default (include_done=false):
-	// - done-leaf and hist-done-agent are pruned
-	// - done-parent is KEPT because active-child is non-done
+	// - done-leaf, done-sibling, done-branch, done-subleaf, and hist-done-agent are pruned (5 hidden_done)
+	// - archived-conv is pruned (archived idle conversation, NOT counted in hidden_done)
+	// - done-parent is KEPT because active-child is non-done (counted in summary.Done=1, NOT double-counted in hidden_done)
 	// - offline-agent is KEPT (status offline)
 	// - deleted-1 is NEVER included
-	resp, _ := getAgentTreeHTTP(t, s, "")
+	resp, raw := getAgentTreeHTTP(t, s, "")
 	if _, ok := findTreeNode(resp.Root, "m1/deleted-1"); ok {
 		t.Fatalf("deleted session must never appear in tree")
 	}
-	if _, ok := findTreeNode(resp.Root, "m1/done-leaf"); ok {
-		t.Fatalf("done-leaf should be pruned when include_done=false")
-	}
-	if _, ok := findTreeNode(resp.Root, "m1/hist-done-agent"); ok {
-		t.Fatalf("hist-done-agent should be pruned when include_done=false")
+	for _, prunedID := range []assistantwire.AgentTreeNodeID{
+		"m1/done-leaf",
+		"m1/done-sibling",
+		"m1/done-branch",
+		"m1/done-subleaf",
+		"m1/hist-done-agent",
+		"m1/archived-conv",
+	} {
+		if _, ok := findTreeNode(resp.Root, prunedID); ok {
+			t.Fatalf("%s should be pruned when include_done=false", prunedID)
+		}
 	}
 	doneParent, ok := findTreeNode(resp.Root, "m1/done-parent")
 	if !ok || doneParent.Status != assistantwire.AgentTreeStatusDone || len(doneParent.Children) != 1 || doneParent.Children[0].ID != "m1/active-child" {
@@ -466,25 +512,37 @@ func TestAgentTreeIncludeDonePruningAndAncestorPreservation(t *testing.T) {
 	if !ok || offlineNode.Status != assistantwire.AgentTreeStatusOffline || offlineNode.TodoID != "todo_offline" {
 		t.Fatalf("offline-agent should be synthesized as offline: ok=%v node=%+v", ok, offlineNode)
 	}
-	if resp.Summary.Total != 3 || resp.Summary.Working != 1 || resp.Summary.Done != 1 || resp.Summary.Offline != 1 {
-		t.Fatalf("unexpected summary (include_done=false) = %+v", resp.Summary)
+	if resp.Summary.Total != 3 || resp.Summary.Working != 1 || resp.Summary.Done != 1 || resp.Summary.HiddenDone != 5 || resp.Summary.Offline != 1 {
+		t.Fatalf("unexpected summary (include_done=false) = %+v, want total=3 working=1 done=1 hidden_done=5 offline=1", resp.Summary)
+	}
+	if !strings.Contains(string(raw), `"hidden_done":5`) {
+		t.Fatalf("expected hidden_done:5 in JSON when include_done=false, got: %s", string(raw))
 	}
 
 	// With include_done=true (and test "1" / "yes"):
 	for _, q := range []string{"include_done=true", "include_done=1", "include_done=YES"} {
-		full, _ := getAgentTreeHTTP(t, s, q)
+		full, fullRaw := getAgentTreeHTTP(t, s, q)
 		if _, ok := findTreeNode(full.Root, "m1/deleted-1"); ok {
 			t.Fatalf("%s: deleted session must never appear", q)
 		}
 		if _, ok := findTreeNode(full.Root, "m1/done-leaf"); !ok {
 			t.Fatalf("%s: missing done-leaf", q)
 		}
+		if _, ok := findTreeNode(full.Root, "m1/done-subleaf"); !ok {
+			t.Fatalf("%s: missing done-subleaf", q)
+		}
 		hist, ok := findTreeNode(full.Root, "m1/hist-done-agent")
 		if !ok || hist.Status != assistantwire.AgentTreeStatusDone || hist.OutputPreview != "Merged PR and verified tests." {
 			t.Fatalf("%s: unexpected hist-done-agent: ok=%v node=%+v", q, ok, hist)
 		}
-		if full.Summary.Total != 5 || full.Summary.Done != 3 {
-			t.Fatalf("%s: unexpected summary = %+v", q, full.Summary)
+		if full.Summary.Total != 9 || full.Summary.Done != 6 || full.Summary.HiddenDone != 0 {
+			t.Fatalf("%s: unexpected summary = %+v, want total=9 done=6 hidden_done=0", q, full.Summary)
+		}
+		if resp.Summary.Done+resp.Summary.HiddenDone != full.Summary.Done {
+			t.Fatalf("%s: done+hidden_done (%d+%d) != full.done (%d)", q, resp.Summary.Done, resp.Summary.HiddenDone, full.Summary.Done)
+		}
+		if strings.Contains(string(fullRaw), `"hidden_done"`) {
+			t.Fatalf("%s: hidden_done must be omitted from JSON when include_done=true: %s", q, string(fullRaw))
 		}
 	}
 }
@@ -711,8 +769,11 @@ func TestAgentTreeEmptyAndFleetMode(t *testing.T) {
 	// 1. Empty service returns valid idle Root with non-nil [] children.
 	sEmpty := newTestService(t, newFakeHub())
 	emptyResp, raw := getAgentTreeHTTP(t, sEmpty, "")
-	if emptyResp.Root.ID != "root" || emptyResp.Root.Status != assistantwire.AgentTreeStatusIdle || emptyResp.Summary.Total != 0 {
+	if emptyResp.Root.ID != "root" || emptyResp.Root.Status != assistantwire.AgentTreeStatusIdle || emptyResp.Summary.Total != 0 || emptyResp.Summary.HiddenDone != 0 {
 		t.Fatalf("unexpected empty tree = %+v", emptyResp)
+	}
+	if strings.Contains(string(raw), `"hidden_done"`) {
+		t.Fatalf("empty tree must omit hidden_done: %s", string(raw))
 	}
 	if emptyResp.GeneratedAt.IsZero() {
 		t.Fatalf("generated_at must be set")
@@ -754,9 +815,12 @@ func TestAgentTreeEmptyAndFleetMode(t *testing.T) {
 	sFleet := withSettings(t, newFakeHub(), New(Options{Hub: newFakeHub(), Devices: devs, Logf: testLogf(t)}))
 	sFleet.SessionsChanged(t.Context(), DeviceSessions{MachineID: "box1", Sessions: fleetRows})
 
-	fleetResp, _ := getAgentTreeHTTP(t, sFleet, "")
-	if fleetResp.Summary.Total != 2 || fleetResp.Summary.Working != 1 {
-		t.Fatalf("fleet summary (include_done=false) = %+v, want total=2 working=1", fleetResp.Summary)
+	fleetResp, fleetRaw := getAgentTreeHTTP(t, sFleet, "")
+	if fleetResp.Summary.Total != 2 || fleetResp.Summary.Working != 1 || fleetResp.Summary.Done != 0 || fleetResp.Summary.HiddenDone != 1 {
+		t.Fatalf("fleet summary (include_done=false) = %+v, want total=2 working=1 done=0 hidden_done=1", fleetResp.Summary)
+	}
+	if !strings.Contains(string(fleetRaw), `"hidden_done":1`) {
+		t.Fatalf("fleet include_done=false must serialize hidden_done:1, got: %s", string(fleetRaw))
 	}
 	if fleetResp.Root.Status != assistantwire.AgentTreeStatusWorking {
 		t.Fatalf("fleet root status = %q, want working", fleetResp.Root.Status)
@@ -765,9 +829,12 @@ func TestAgentTreeEmptyAndFleetMode(t *testing.T) {
 		t.Fatalf("missing box1/worker-live in fleet mode")
 	}
 
-	fleetWithDone, _ := getAgentTreeHTTP(t, sFleet, "include_done=true")
-	if fleetWithDone.Summary.Total != 3 || fleetWithDone.Summary.Done != 1 {
-		t.Fatalf("fleet summary (include_done=true) = %+v, want total=3 done=1", fleetWithDone.Summary)
+	fleetWithDone, fleetDoneRaw := getAgentTreeHTTP(t, sFleet, "include_done=true")
+	if fleetWithDone.Summary.Total != 3 || fleetWithDone.Summary.Done != 1 || fleetWithDone.Summary.HiddenDone != 0 {
+		t.Fatalf("fleet summary (include_done=true) = %+v, want total=3 done=1 hidden_done=0", fleetWithDone.Summary)
+	}
+	if strings.Contains(string(fleetDoneRaw), `"hidden_done"`) {
+		t.Fatalf("fleet include_done=true must omit hidden_done, got: %s", string(fleetDoneRaw))
 	}
 	if _, ok := findTreeNode(fleetWithDone.Root, "box1/worker-archived"); !ok {
 		t.Fatalf("missing box1/worker-archived with include_done=true in fleet mode")

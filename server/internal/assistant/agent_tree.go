@@ -136,7 +136,7 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 	mainSession, mainMachine := s.agentTreeMainConversation(ctx)
 	convTitles, _ := s.conversationTitles()
 
-	sessions := s.collectAgentTreeSessions(ctx, includeDone)
+	sessions := s.collectAgentTreeSessions(ctx)
 	subagents := s.snapshotSubagentLinks()
 
 	// Snapshot todo associations, synthetic offline/historical todo agents, and authoritative lineage under one lock.
@@ -242,6 +242,7 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 	}
 
 	// 6. Recursively assemble, prune, sort, and aggregate counts bottom-up.
+	hiddenDone := 0
 	var assemble func(id assistantwire.AgentTreeNodeID, parentID assistantwire.AgentTreeNodeID, depth int) (assistantwire.AgentTreeNode, bool)
 	assemble = func(id assistantwire.AgentTreeNodeID, parentID assistantwire.AgentTreeNodeID, depth int) (assistantwire.AgentTreeNode, bool) {
 		entry := entries[id]
@@ -259,6 +260,9 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 		}
 
 		if !includeDone && len(kids) == 0 && (node.Status == assistantwire.AgentTreeStatusDone || entry.archived) {
+			if node.Status == assistantwire.AgentTreeStatusDone {
+				hiddenDone++
+			}
 			return assistantwire.AgentTreeNode{}, false
 		}
 
@@ -288,6 +292,9 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 	populateAgentTreeCounts(&root)
 
 	summary := summarizeAgentTree(root.Children)
+	if !includeDone && hiddenDone > 0 {
+		summary.HiddenDone = hiddenDone
+	}
 	root.Status = deriveAgentTreeRootStatus(summary)
 
 	return assistantwire.AgentTreeResponse{
@@ -309,7 +316,7 @@ func (s *Service) agentTreeMainConversation(ctx context.Context) (sessionID, mac
 	return cfg.Main, s.canonical(cfg.MainMachineID)
 }
 
-func (s *Service) collectAgentTreeSessions(ctx context.Context, includeDone bool) []proto.Session {
+func (s *Service) collectAgentTreeSessions(ctx context.Context) []proto.Session {
 	seen := make(map[[2]string]bool)
 	var out []proto.Session
 
@@ -338,14 +345,13 @@ func (s *Service) collectAgentTreeSessions(ctx context.Context, includeDone bool
 			for _, sess := range shown {
 				add(mid, sess, false)
 			}
-			// Include node-listed archived rows so archived ancestors of live children survive before pruning.
+			// Include node-listed archived rows and archive-only records so archived ancestors
+			// of live children survive before pruning and hidden_done counts stay exact.
 			for _, sess := range archived.rows {
 				add(mid, sess, true)
 			}
-			if includeDone {
-				for _, key := range archived.keys {
-					add(mid, archiveRow(archived.records[key]), true)
-				}
+			for _, key := range archived.keys {
+				add(mid, archiveRow(archived.records[key]), true)
 			}
 		}
 		return out
