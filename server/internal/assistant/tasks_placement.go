@@ -970,6 +970,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 				sess, _ := s.session(context.WithoutCancel(ctx), rm, rsid)
 				t.startedAgent = cmp.Or(sess.Agent, fit.snapshot)
 				noteDeferredStart(sess)
+				s.setInitialTaskAgentTitle(ctx, rm, sess, t.Title)
 				s.nameAgentTabLater(agentTabNameStart(rm, sess, params["tab_name"].(string), t.Title))
 				return rm, rsid, nil
 			}
@@ -988,6 +989,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 								sess, _ := s.session(context.WithoutCancel(ctx), m.ID, rsid)
 								t.startedAgent = cmp.Or(sess.Agent, fit.snapshot)
 								noteDeferredStart(sess)
+								s.setInitialTaskAgentTitle(ctx, m.ID, sess, t.Title)
 								s.nameAgentTabLater(agentTabNameStart(m.ID, sess, params["tab_name"].(string), t.Title))
 								return m.ID, rsid, nil
 							}
@@ -1009,6 +1011,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 					if found {
 						t.startedAgent = cmp.Or(session.Agent, fit.snapshot)
 						noteDeferredStart(session)
+						s.setInitialTaskAgentTitle(ctx, m.ID, session, t.Title)
 						s.nameAgentTabLater(agentTabNameStart(m.ID, session, params["tab_name"].(string), t.Title))
 						return m.ID, session.SessionID, nil
 					}
@@ -1022,6 +1025,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 				s.logf("task %s: start answered late on %s; adopted session %s from the machine's own list", t.TodoID, m.ID, sess.SessionID)
 				t.startedAgent = cmp.Or(sess.Agent, fit.snapshot)
 				noteDeferredStart(sess)
+				s.setInitialTaskAgentTitle(ctx, m.ID, sess, t.Title)
 				s.nameAgentTabLater(agentTabNameStart(m.ID, sess, params["tab_name"].(string), t.Title))
 				return m.ID, sess.SessionID, nil
 			}
@@ -1037,6 +1041,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 						s.logf("task %s: start's link dropped; adopted session %s on %s after it reconnected", t.TodoID, sess.SessionID, m.ID)
 						t.startedAgent = cmp.Or(sess.Agent, fit.snapshot)
 						noteDeferredStart(sess)
+						s.setInitialTaskAgentTitle(ctx, m.ID, sess, t.Title)
 						s.nameAgentTabLater(agentTabNameStart(m.ID, sess, params["tab_name"].(string), t.Title))
 						return m.ID, sess.SessionID, nil
 					}
@@ -1095,6 +1100,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	t.startedAgent = cmp.Or(res.Session.Agent, fit.snapshot)
 	noteDeferredStart(res.Session)
+	s.setInitialTaskAgentTitle(ctx, m.ID, res.Session, t.Title)
 	s.nameAgentTabLater(agentTabNameStart(m.ID, res.Session, params["tab_name"].(string), t.Title))
 	return m.ID, res.Session.SessionID, nil
 }

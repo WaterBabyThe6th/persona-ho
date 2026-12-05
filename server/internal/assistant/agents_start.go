@@ -264,13 +264,17 @@ func (s *Service) tabNameWithTimeout(ctx context.Context, prompt string, timeout
 	return name
 }
 
-// nameStartedAgent records the dispatched Agent's initial Persona title. Use the actual tab label when the host
-// made the requested name unique. A later CLI or Persona rename can replace it.
+// nameStartedAgent 记录派发 Agent 的初始 Persona 标题；当宿主对 tab 标签做了去重后缀时优先采用实际标签。
+// 非 herdr 运行时不持久化裸 "persona" ASCII 占位词，避免阻断后续自动命名生成本地化标题；后续 CLI 或手动改名仍可覆盖。
 func (s *Service) nameStartedAgent(ctx context.Context, machine string, c proto.Session, requested string) string {
 	if requested == "" || c.SessionID == "" {
 		return requested
 	}
-	title := cmp.Or(c.HerdrTabName(), requested)
+	tab := c.HerdrTabName()
+	title := cmp.Or(tab, requested)
+	if tab == "" && strings.EqualFold(strings.TrimSpace(title), "persona") {
+		return title
+	}
 	if err := s.putInitialAgentTitle(ctx, machine, c.SessionID, title); err != nil {
 		s.logf("dispatch: save session title for %q/%q: %v", machine, c.SessionID, err)
 	} else {

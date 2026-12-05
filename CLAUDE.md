@@ -80,16 +80,10 @@ This is a public open-source repository; everyone and every Agent maintains it t
 
 ### Language
 
-- **English for everything people read in the repository**: code comments, docs, commits, PR titles and bodies (a squash merge makes them
-  the commit on `main`), issues and comments. Natural, concise English, not word-for-word translation. `docs/` is English only.
-- **The README is bilingual**: `README.md` and `README.zh-CN.md` carry the same content and change in the same PR; their images come from
-  `scripts/assets/make_readme_assets.py` in both languages.
-- **User-facing text always goes through localization resources** (`docs/protocol/i18n.md`): Apple `apple/Shared/Localization/Localizable.xcstrings`,
-  web `web/src/i18n/locales/`, Android `res/values*/strings.xml`, hub `server/internal/i18n/locales/`. Every new string ships in `en`,
-  `zh-Hans` and `ja` together; the checks catch gaps. Apple: write `String(localized:)` / `Text`, run `scripts/i18n/apple_l10n.py sync <DerivedData>`
-  after a build, then fill in en and ja. Apple tests run in zh-Hans.
-- Chinese stays only as data that must match something real (hub or third-party output, prompts sent to a model, fixtures), marked
-  `// i18n-ignore` where the checks ask.
+- **默认使用简洁中文**：代码注释、文档、提交信息（commit message）、PR 标题与正文、议题与讨论默认使用简洁自然的中文编写（代码标识符、协议字段、技术专有名词以及已有英文历史文档按需保留）。
+- **README 保持双语同步**：`README.md` 与 `README.zh-CN.md` 保持内容一致并在同一 PR 中同步更新；配图由 `scripts/assets/make_readme_assets.py` 生成双语版本。
+- **面向用户的文本一律走本地化资源**（`docs/protocol/i18n.md`）：Apple 使用 `apple/Shared/Localization/Localizable.xcstrings`，Web 使用 `web/src/i18n/locales/`，Android 使用 `res/values*/strings.xml`，Hub 使用 `server/internal/i18n/locales/`。每个新增词条需同步提供 `en`、`zh-Hans`、`ja` 三语；校验脚本会自动捕获遗漏。Apple 侧编写 `String(localized:)` / `Text` 后运行 `scripts/i18n/apple_l10n.py sync <DerivedData>` 并补齐 `en` / `ja`；Apple 测试运行在 `zh-Hans`。
+- 代码中必须保留原样的中文字符串字面量（如匹配 Hub 或第三方输出、模型提示词、测试夹具等）在 i18n 检查脚本要求处标记 `// i18n-ignore`。
 
 ### Architecture
 

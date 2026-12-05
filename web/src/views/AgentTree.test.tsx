@@ -11,11 +11,15 @@ import jaAgentsPage from "../i18n/locales/ja/agentspage.json";
 import zhAgentsPage from "../i18n/locales/zh-Hans/agentspage.json";
 import startupNamespaces from "../i18n/startup-namespaces.json";
 import {
+  AGENT_TREE_DETAIL_MODE_KEY,
   collectExpandableIds,
   filterAgentTree,
   findNodePath,
   maskColorClass,
   nodeRoute,
+  readAgentTreeDetailMode,
+  resolveTreeSessionTarget,
+  writeAgentTreeDetailMode,
   type AgentTreeNode,
   type AgentTreeResponse,
 } from "../lib/agent-tree";
@@ -43,6 +47,22 @@ vi.mock("../lib/manager-choice", async (importOriginal) => {
     useChosenManager: () => null,
   };
 });
+
+const mockSessionPaneProps = vi.fn();
+vi.mock("./AgentTreeSessionPane", () => ({
+  AgentTreeSessionPane: (props: { mid: string; sid: string; assistant: boolean; manager?: string }) => {
+    mockSessionPaneProps(props);
+    return (
+      <div
+        data-testid="tree-detail-session"
+        data-session-key={`${props.mid}/${props.sid}`}
+        data-session-assistant={String(props.assistant)}
+      >
+        <textarea data-testid="mock-session-composer" aria-label="Mock composer" />
+      </div>
+    );
+  },
+}));
 
 import { AgentTree } from "./AgentTree";
 import { phoneTabOf } from "./PhoneTabBar";
@@ -296,6 +316,53 @@ describe("agent-tree pure helpers and routing", () => {
     expect(maskColorClass("emerald")).toBe("at-mask--emerald");
     expect(maskColorClass("unknown")).toBe("at-mask--blue");
   });
+
+  it("reads/writes persisted detail mode safely and resolves live session targets", () => {
+    const bag = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => bag.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        bag.set(k, v);
+      },
+    };
+    expect(readAgentTreeDetailMode(storage)).toBe("overview");
+    writeAgentTreeDetailMode("session", storage);
+    expect(bag.get(AGENT_TREE_DETAIL_MODE_KEY)).toBe("session");
+    expect(readAgentTreeDetailMode(storage)).toBe("session");
+    writeAgentTreeDetailMode("overview", storage);
+    expect(readAgentTreeDetailMode(storage)).toBe("overview");
+
+    // 异常值或存储抛出错误时安全降级回 "overview"。
+    bag.set(AGENT_TREE_DETAIL_MODE_KEY, "invalid-mode");
+    expect(readAgentTreeDetailMode(storage)).toBe("overview");
+    expect(
+      readAgentTreeDetailMode({
+        getItem: () => {
+          throw new Error("blocked");
+        },
+      }),
+    ).toBe("overview");
+    expect(() =>
+      writeAgentTreeDetailMode("session", {
+        setItem: () => {
+          throw new Error("quota");
+        },
+      }),
+    ).not.toThrow();
+
+    const tree = sampleTree().root;
+    const conv = tree.children[0]!;
+    const backend = conv.children[0]!.children[0]!;
+    expect(resolveTreeSessionTarget(tree)).toBeNull();
+    expect(resolveTreeSessionTarget(backend)).toEqual({ mid: "m1", sid: "s-backend", assistant: false });
+    expect(resolveTreeSessionTarget(conv)).toEqual({ mid: "hub-1", sid: "c-persona", assistant: true });
+    expect(resolveTreeSessionTarget({ ...conv, machine_id: undefined }, "hub-fallback")).toEqual({
+      mid: "hub-fallback",
+      sid: "c-persona",
+      assistant: true,
+    });
+    expect(resolveTreeSessionTarget({ ...backend, machine_id: undefined })).toBeNull();
+  });
 });
 
 describe("AgentTree view", () => {
@@ -304,6 +371,8 @@ describe("AgentTree view", () => {
 
   beforeEach(() => {
     mockApi.mockReset();
+    mockSessionPaneProps.mockReset();
+    window.localStorage.removeItem(AGENT_TREE_DETAIL_MODE_KEY);
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -313,6 +382,7 @@ describe("AgentTree view", () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    window.localStorage.removeItem(AGENT_TREE_DETAIL_MODE_KEY);
     history.replaceState(null, "", "/");
   });
 
@@ -540,6 +610,121 @@ describe("AgentTree view", () => {
     expect(host.querySelector('[data-testid="tree-empty-filter"]')).toBeNull();
     expect(host.querySelector('[data-testid="tree-node-agent:m1/s-backend"]')).not.toBeNull();
   });
+
+  it("switches between Overview and Session in the right panel and remembers the choice across node switches and remounts", async () => {
+    mockApi.mockResolvedValue(sampleTree(true));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+
+    // 选中 Agent 节点：默认进入概览模式。
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-backend"]')!.click();
+    });
+    const detailPanel = host.querySelector<HTMLElement>('[data-testid="tree-detail-panel"]')!;
+    expect(detailPanel.getAttribute("data-detail-mode")).toBe("overview");
+    expect(host.querySelector('[data-testid="tree-detail-overview"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="tree-detail-session"]')).toBeNull();
+
+    // 切换为会话模式：挂载 m1/s-backend 嵌入会话并持久化记忆。
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tree-detail-tab-session"]')!.click();
+    });
+    await flush();
+    expect(window.localStorage.getItem(AGENT_TREE_DETAIL_MODE_KEY)).toBe("session");
+    expect(detailPanel.getAttribute("data-detail-mode")).toBe("session");
+    expect(detailPanel.className).toContain("at-detail-pane--session");
+    const backendSession = host.querySelector<HTMLElement>('[data-testid="tree-detail-session"]')!;
+    expect(backendSession.getAttribute("data-session-key")).toBe("m1/s-backend");
+    expect(backendSession.getAttribute("data-session-assistant")).toBe("false");
+
+    // 嵌入会话输入框内按 Escape 不得误关右侧面板。
+    const composer = host.querySelector<HTMLTextAreaElement>('[data-testid="mock-session-composer"]')!;
+    await act(async () => {
+      composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="tree-detail-session"]')).not.toBeNull();
+
+    // 切换左侧另一个 Agent 节点：必须保持会话模式并展示新节点会话。
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-qa"]')!.click();
+    });
+    await flush();
+    expect(detailPanel.getAttribute("data-detail-mode")).toBe("session");
+    expect(host.querySelector('[data-testid="tree-detail-session"]')?.getAttribute("data-session-key")).toBe(
+      "m1/s-qa",
+    );
+
+    // 切换至对话节点：保持会话模式并传递 assistant=true。
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-conv:c-persona"]')!.click();
+    });
+    await flush();
+    expect(detailPanel.getAttribute("data-detail-mode")).toBe("session");
+    const convSession = host.querySelector<HTMLElement>('[data-testid="tree-detail-session"]')!;
+    expect(convSession.getAttribute("data-session-key")).toBe("hub-1/c-persona");
+    expect(convSession.getAttribute("data-session-assistant")).toBe("true");
+
+    // 点击无实时会话的 Root 节点：展示提示且绝不重置模式回概览。
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-root-row"]')!.click();
+    });
+    expect(detailPanel.getAttribute("data-detail-mode")).toBe("session");
+    expect(window.localStorage.getItem(AGENT_TREE_DETAIL_MODE_KEY)).toBe("session");
+    expect(host.querySelector('[data-testid="tree-detail-session-unavailable"]')).not.toBeNull();
+
+    // 再切回 Agent 节点：直接保持会话模式。
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-backend"]')!.click();
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tree-detail-session"]')?.getAttribute("data-session-key")).toBe(
+      "m1/s-backend",
+    );
+
+    // 会话顶部快捷「全屏打开」按钮可跳转完整会话页。
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tree-open-full-session-btn"]')!.click();
+    });
+    expect(location.pathname).toBe("/s/m1/s-backend");
+    history.replaceState(null, "", "/agents/tree");
+
+    // 模拟刷新/重新打开视图：卸载并重新挂载 AgentTree，自动恢复 "session" 模式。
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-qa"]')!.click();
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="tree-detail-panel"]')?.getAttribute("data-detail-mode")).toBe("session");
+    expect(host.querySelector('[data-testid="tree-detail-session"]')?.getAttribute("data-session-key")).toBe(
+      "m1/s-qa",
+    );
+
+    // 切回概览模式：持久化 "overview" 并在重新挂载后保持。
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="tree-detail-tab-overview"]')!.click();
+    });
+    expect(window.localStorage.getItem(AGENT_TREE_DETAIL_MODE_KEY)).toBe("overview");
+    expect(host.querySelector('[data-testid="tree-detail-overview"]')).not.toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={() => {}} onNewAgent={() => {}} />);
+    });
+    await flush();
+    await act(async () => {
+      host.querySelector<HTMLDivElement>('[data-testid="tree-node-agent:m1/s-backend"]')!.click();
+    });
+    expect(host.querySelector('[data-testid="tree-detail-panel"]')?.getAttribute("data-detail-mode")).toBe("overview");
+    expect(host.querySelector('[data-testid="tree-detail-overview"]')).not.toBeNull();
+  });
 });
 
 describe("agent-tree i18n completeness and startup-budget isolation", () => {
@@ -557,7 +742,19 @@ describe("agent-tree i18n completeness and startup-budget isolation", () => {
       }
     }
 
-    for (const requiredKey of ["filter_idle", "filter_done_hidden_tag", "filter_done_hidden_hint"] as const) {
+    for (const requiredKey of [
+      "filter_idle",
+      "filter_done_hidden_tag",
+      "filter_done_hidden_hint",
+      "detail_mode_aria",
+      "detail_tab_overview",
+      "detail_tab_session",
+      "open_full_session",
+      "session_loading",
+      "session_unavailable_title",
+      "session_unavailable_hint",
+      "switch_to_overview",
+    ] as const) {
       expect(enTreeKeys).toContain(requiredKey);
     }
     const enPageKeys = Object.keys(enAgentsPage).sort();

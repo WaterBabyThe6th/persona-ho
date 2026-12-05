@@ -256,6 +256,11 @@ func (s *Service) retitleTodo(ctx context.Context, id, from, to string) (Todo, b
 	t, doneKeys, ok := s.setTodoRow(id, row, still)
 	s.todos.writing.Unlock()
 	if ok {
+		for _, a := range t.Agents {
+			if a.SessionID != "" && a.DismissedAt == nil {
+				s.syncInitialAgentTitle(ctx, s.canonical(a.MachineID), a.SessionID, from, to)
+			}
+		}
 		s.categoryAfterTodoWrite(ctx, id)
 		s.todoRowSet(ctx, doneKeys)
 	}

@@ -18,6 +18,16 @@ export type AgentTreeNodeStatus =
 
 export type TreeStatusFilter = "all" | "working" | "needs_user" | "idle" | "done";
 
+export type AgentTreeDetailMode = "overview" | "session";
+
+export const AGENT_TREE_DETAIL_MODE_KEY = "persona.agent-tree.detail-mode";
+
+export interface TreeSessionTarget {
+  mid: string;
+  sid: string;
+  assistant: boolean;
+}
+
 export interface AgentTreeSummary {
   total: number;
   working: number;
@@ -251,6 +261,48 @@ export function nodeRoute(node: AgentTreeNode): Route | null {
   }
   if (node.kind === "agent" && node.machine_id && node.session_id) {
     return { name: "session", mid: node.machine_id, sid: node.session_id };
+  }
+  return null;
+}
+
+/** 读取持久化的右侧详情面板视图模式（"overview" | "session"），默认 "overview"。 */
+export function readAgentTreeDetailMode(storage?: Pick<Storage, "getItem"> | null): AgentTreeDetailMode {
+  try {
+    const store = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+    const raw = store?.getItem(AGENT_TREE_DETAIL_MODE_KEY);
+    return raw === "session" ? "session" : "overview";
+  } catch {
+    return "overview";
+  }
+}
+
+/** 持久化右侧详情面板视图模式（"overview" | "session"），在切换节点与刷新后保持记忆。 */
+export function writeAgentTreeDetailMode(
+  mode: AgentTreeDetailMode,
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const store = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+    store?.setItem(AGENT_TREE_DETAIL_MODE_KEY, mode);
+  } catch {
+    // 隐私模式或存储配额受限时降级为仅内存记忆。
+  }
+}
+
+/** 解析树节点对应的嵌入式 ChatView 目标；无实时会话时返回 null。 */
+export function resolveTreeSessionTarget(
+  node: AgentTreeNode | null,
+  assistantMachineId?: string,
+): TreeSessionTarget | null {
+  if (!node || !node.session_id) return null;
+  if (node.kind === "agent") {
+    if (!node.machine_id) return null;
+    return { mid: node.machine_id, sid: node.session_id, assistant: false };
+  }
+  if (node.kind === "conversation") {
+    const mid = node.machine_id || assistantMachineId || "";
+    if (!mid) return null;
+    return { mid, sid: node.session_id, assistant: true };
   }
   return null;
 }

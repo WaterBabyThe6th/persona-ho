@@ -68,7 +68,7 @@ func TestRequestedAgentNameIgnoresBackgroundLimits(t *testing.T) {
 		system, _ := json.Marshal(body.System)
 		input, _ := json.Marshal(body.Messages)
 		var wantSystem, wantFirst string
-		quoted, _ := json.Marshal(strings.TrimSpace(prompts.RenderAgentSessionName()))
+		quoted, _ := json.Marshal(strings.TrimSpace(prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: "zh-Hans"})))
 		wantSystem = strings.Trim(string(quoted), `"`)
 		quoted, _ = json.Marshal("修复 PDF 导出时丢失图片的问题")
 		wantFirst = strings.Trim(string(quoted), `"`)

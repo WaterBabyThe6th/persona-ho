@@ -2,13 +2,13 @@
 // Lazy-loaded via App.tsx so its code, CSS (agent-tree.css), and i18n namespace (agent-tree.json)
 // add zero bytes to FIRST_SCREEN_BUDGET.
 import "./agent-tree.css";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t } from "../i18n";
 import { errorText } from "../lib/api";
 import { ago } from "../lib/format";
 import { useChosenManager } from "../lib/manager-choice";
 import { href, navigate, onLinkClick } from "../lib/router";
-import { getState, subscribe } from "../lib/store";
+import { getState, subscribe, useStore } from "../lib/store";
 import {
   collectExpandableIds,
   collectInitialExpandedIds,
@@ -21,17 +21,32 @@ import {
   maskColorClass,
   maskIconName,
   nodeRoute,
+  readAgentTreeDetailMode,
+  resolveTreeSessionTarget,
+  writeAgentTreeDetailMode,
+  type AgentTreeDetailMode,
   type AgentTreeNode,
   type AgentTreeResponse,
   type TreeStatusFilter,
 } from "../lib/agent-tree";
-import { Button, cx } from "../ui/atoms";
+import { Button, cx, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { AgentsAdd } from "./agents/AgentsAdd";
 import { ShellHeaderSlots } from "./ShellSwitch";
 
+const AgentTreeSessionPane = lazy(() =>
+  import("./AgentTreeSessionPane").then((m) => ({ default: m.AgentTreeSessionPane })),
+);
+
 const POLL_INTERVAL_MS = 10_000;
 const STORE_DEBOUNCE_MS = 600;
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
 
 export interface AgentTreeProps {
   onToggleSidebar: () => void;
@@ -44,6 +59,7 @@ function displayNodeTitle(node: AgentTreeNode): string {
 
 export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
   const manager = useChosenManager() ?? undefined;
+  const assistantMachineId = useStore((s) => s.assistant?.machine_id ?? "");
   const [data, setData] = useState<AgentTreeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -53,6 +69,7 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
   const [includeDone, setIncludeDone] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailMode, setDetailMode] = useState<AgentTreeDetailMode>(() => readAgentTreeDetailMode());
 
   const initializedExpandRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -144,11 +161,12 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
     };
   }, [loadTree]);
 
-  // Escape closes mobile detail drawer / clears selection.
+  // 按 Esc 关闭右侧详情抽屉/取消选中；若焦点位于可编辑区域（如会话输入框或搜索框）或已被上层浮层处理则忽略。
   useEffect(() => {
     if (!selectedId || typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectedId(null);
+      if (e.key !== "Escape" || e.defaultPrevented || isEditableTarget(e.target)) return;
+      setSelectedId(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -220,6 +238,11 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
   const openNodeSession = useCallback((node: AgentTreeNode) => {
     const dest = nodeRoute(node);
     if (dest) navigate(dest);
+  }, []);
+
+  const handleDetailModeChange = useCallback((next: AgentTreeDetailMode) => {
+    setDetailMode(next);
+    writeAgentTreeDetailMode(next);
   }, []);
 
   const workingCount = (summary?.working ?? 0) + (summary?.waiting ?? 0);
@@ -416,6 +439,10 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
   const rootNode = filtered?.root ?? null;
   const rootExpanded = rootNode ? effectiveExpandedIds.has(rootNode.id) : false;
   const selectedRoute = selectedNode ? nodeRoute(selectedNode) : null;
+  const selectedSessionTarget = useMemo(
+    () => resolveTreeSessionTarget(selectedNode, assistantMachineId),
+    [selectedNode, assistantMachineId],
+  );
 
   return (
     <div className="at-page" data-testid="agent-tree-page">
@@ -674,145 +701,244 @@ export function AgentTree({ onToggleSidebar, onNewAgent }: AgentTreeProps) {
         <aside
           aria-label={t("agent-tree.detail_aria")}
           data-testid="tree-detail-panel"
-          className={cx("at-detail-pane", selectedNode && "at-detail-pane--open")}
+          data-detail-mode={detailMode}
+          className={cx(
+            "at-detail-pane",
+            selectedNode && "at-detail-pane--open",
+            selectedNode && detailMode === "session" && "at-detail-pane--session",
+          )}
         >
           {selectedNode ? (
-            <div className="at-detail-scroll">
-              <div className="at-detail-head">
-                <nav className="at-breadcrumbs" aria-label={t("agent-tree.detail_breadcrumb")} data-testid="tree-detail-breadcrumbs">
-                  {selectedPath.map((crumb, idx) => {
-                    const isLast = idx === selectedPath.length - 1;
-                    return (
-                      <span key={crumb.id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        {idx > 0 && <span aria-hidden="true">/</span>}
-                        <button
-                          type="button"
-                          className={cx("at-crumb-btn", isLast && "at-crumb-current")}
-                          onClick={() => setSelectedId(crumb.id)}
-                        >
-                          {displayNodeTitle(crumb)}
-                        </button>
-                      </span>
-                    );
-                  })}
-                </nav>
-                <button
-                  type="button"
-                  className="at-detail-close"
-                  aria-label={t("agent-tree.close_detail")}
-                  onClick={() => setSelectedId(null)}
-                >
-                  <Icon name="x" size={15} />
-                </button>
-              </div>
-
-              <div className="at-detail-badges">
-                <span className={cx("at-status-pill", `at-status-pill--${selectedNode.status}`)}>
-                  <span className={cx("at-dot", `at-dot--${selectedNode.status}`)} aria-hidden="true" />
-                  {t(`agent-tree.status_${selectedNode.status}`)}
-                </span>
-                <span className="at-count-badge">{t(`agent-tree.kind_${selectedNode.kind}`)}</span>
-                {selectedNode.depth >= 1 && (
-                  <span className="at-depth">{`D${selectedNode.depth}`}</span>
-                )}
-              </div>
-
-              <h2 className="at-detail-title" data-testid="tree-detail-title">
-                {displayNodeTitle(selectedNode)}
-              </h2>
-
-              {selectedRoute && (
-                <button
-                  type="button"
-                  className="at-open-cta"
-                  data-testid="tree-open-session-btn"
-                  onClick={() => navigate(selectedRoute)}
-                >
-                  <Icon name="arrowUpRight" size={15} />
-                  <span>{t("agent-tree.open_session")}</span>
-                </button>
-              )}
-
-              <dl className="at-meta-grid">
-                {(selectedNode.mask_name || selectedNode.mask_id) && (
-                  <>
-                    <dt className="at-meta-label">{t("agent-tree.detail_mask")}</dt>
-                    <dd className="at-meta-value">
-                      <span className={cx("at-mask", maskColorClass(selectedNode.mask_color))}>
-                        <Icon name={maskIconName(selectedNode.mask_icon)} size={11} />
-                        <span>{selectedNode.mask_name || selectedNode.mask_id}</span>
-                      </span>
-                    </dd>
-                  </>
-                )}
-
-                <dt className="at-meta-label">{t("agent-tree.detail_depth")}</dt>
-                <dd className="at-meta-value at-meta-mono">{`D${selectedNode.depth}`}</dd>
-
-                {formatRuntimeTag(selectedNode) && (
-                  <>
-                    <dt className="at-meta-label">{t("agent-tree.detail_runtime")}</dt>
-                    <dd className="at-meta-value at-meta-mono">{formatRuntimeTag(selectedNode)}</dd>
-                  </>
-                )}
-
-                {selectedNode.cwd && (
-                  <>
-                    <dt className="at-meta-label">{t("agent-tree.detail_cwd")}</dt>
-                    <dd className="at-meta-value at-meta-mono">{selectedNode.cwd}</dd>
-                  </>
-                )}
-
-                {(selectedNode.todo_title || selectedNode.todo_id) && (
-                  <>
-                    <dt className="at-meta-label">{t("agent-tree.detail_todo")}</dt>
-                    <dd className="at-meta-value">{selectedNode.todo_title || selectedNode.todo_id}</dd>
-                  </>
-                )}
-
-                {selectedNode.updated_at && (
-                  <>
-                    <dt className="at-meta-label">{t("agent-tree.detail_updated")}</dt>
-                    <dd className="at-meta-value">{ago(selectedNode.updated_at)}</dd>
-                  </>
-                )}
-
-                <dt className="at-meta-label">{t("agent-tree.detail_children")}</dt>
-                <dd className="at-meta-value">
-                  {t("agent-tree.detail_active_count", {
-                    active: selectedNode.active_child_count,
-                    total: selectedNode.child_count,
-                  })}
-                </dd>
-
-                <dt className="at-meta-label">{t("agent-tree.detail_descendants")}</dt>
-                <dd className="at-meta-value">
-                  {t("agent-tree.detail_active_count", {
-                    active: selectedNode.active_descendant_count,
-                    total: selectedNode.descendant_count,
-                  })}
-                </dd>
-              </dl>
-
-              {selectedNode.current_activity && (
-                <section className="at-section">
-                  <div className="at-section-title">{t("agent-tree.activity_label")}</div>
-                  <div className="at-box" data-testid="tree-detail-activity">
-                    {selectedNode.current_activity}
+            <>
+              <div className="at-detail-chrome">
+                <div className="at-detail-head">
+                  <nav className="at-breadcrumbs" aria-label={t("agent-tree.detail_breadcrumb")} data-testid="tree-detail-breadcrumbs">
+                    {selectedPath.map((crumb, idx) => {
+                      const isLast = idx === selectedPath.length - 1;
+                      return (
+                        <span key={crumb.id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          {idx > 0 && <span aria-hidden="true">/</span>}
+                          <button
+                            type="button"
+                            className={cx("at-crumb-btn", isLast && "at-crumb-current")}
+                            onClick={() => setSelectedId(crumb.id)}
+                          >
+                            {displayNodeTitle(crumb)}
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </nav>
+                  <div className="at-detail-head-actions">
+                    {selectedRoute && detailMode === "session" && (
+                      <button
+                        type="button"
+                        className="at-detail-icon-btn"
+                        data-testid="tree-open-full-session-btn"
+                        title={t("agent-tree.open_full_session")}
+                        aria-label={t("agent-tree.open_full_session")}
+                        onClick={() => navigate(selectedRoute)}
+                      >
+                        <Icon name="arrowUpRight" size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="at-detail-close"
+                      aria-label={t("agent-tree.close_detail")}
+                      onClick={() => setSelectedId(null)}
+                    >
+                      <Icon name="x" size={15} />
+                    </button>
                   </div>
-                </section>
-              )}
-
-              <section className="at-section">
-                <div className="at-section-title">{t("agent-tree.output_label")}</div>
-                <div
-                  className={cx("at-box", !selectedNode.output_preview && "at-box--muted")}
-                  data-testid="tree-detail-output"
-                >
-                  {selectedNode.output_preview || t("agent-tree.no_output")}
                 </div>
-              </section>
-            </div>
+
+                <div className="at-detail-mode-bar">
+                  <div
+                    role="tablist"
+                    aria-label={t("agent-tree.detail_mode_aria")}
+                    data-testid="tree-detail-mode-switch"
+                    className="at-detail-tabs"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={detailMode === "overview"}
+                      data-testid="tree-detail-tab-overview"
+                      className={cx("at-detail-tab", detailMode === "overview" && "at-detail-tab--active")}
+                      onClick={() => handleDetailModeChange("overview")}
+                    >
+                      <Icon name="activity" size={12} />
+                      <span>{t("agent-tree.detail_tab_overview")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={detailMode === "session"}
+                      data-testid="tree-detail-tab-session"
+                      className={cx("at-detail-tab", detailMode === "session" && "at-detail-tab--active")}
+                      onClick={() => handleDetailModeChange("session")}
+                    >
+                      <Icon name="chat" size={12} />
+                      <span>{t("agent-tree.detail_tab_session")}</span>
+                    </button>
+                  </div>
+
+                  {detailMode === "session" && (
+                    <div className="at-detail-session-meta" data-testid="tree-detail-session-header">
+                      <span
+                        className={cx("at-dot", `at-dot--${selectedNode.status}`)}
+                        title={t(`agent-tree.status_${selectedNode.status}`)}
+                      />
+                      <span className="at-detail-session-title" title={displayNodeTitle(selectedNode)}>
+                        {displayNodeTitle(selectedNode)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {detailMode === "overview" ? (
+                <div className="at-detail-scroll" data-testid="tree-detail-overview">
+                  <div className="at-detail-badges">
+                    <span className={cx("at-status-pill", `at-status-pill--${selectedNode.status}`)}>
+                      <span className={cx("at-dot", `at-dot--${selectedNode.status}`)} aria-hidden="true" />
+                      {t(`agent-tree.status_${selectedNode.status}`)}
+                    </span>
+                    <span className="at-count-badge">{t(`agent-tree.kind_${selectedNode.kind}`)}</span>
+                    {selectedNode.depth >= 1 && (
+                      <span className="at-depth">{`D${selectedNode.depth}`}</span>
+                    )}
+                  </div>
+
+                  <h2 className="at-detail-title" data-testid="tree-detail-title">
+                    {displayNodeTitle(selectedNode)}
+                  </h2>
+
+                  {selectedRoute && (
+                    <button
+                      type="button"
+                      className="at-open-cta"
+                      data-testid="tree-open-session-btn"
+                      onClick={() => navigate(selectedRoute)}
+                    >
+                      <Icon name="arrowUpRight" size={15} />
+                      <span>{t("agent-tree.open_session")}</span>
+                    </button>
+                  )}
+
+                  <dl className="at-meta-grid">
+                    {(selectedNode.mask_name || selectedNode.mask_id) && (
+                      <>
+                        <dt className="at-meta-label">{t("agent-tree.detail_mask")}</dt>
+                        <dd className="at-meta-value">
+                          <span className={cx("at-mask", maskColorClass(selectedNode.mask_color))}>
+                            <Icon name={maskIconName(selectedNode.mask_icon)} size={11} />
+                            <span>{selectedNode.mask_name || selectedNode.mask_id}</span>
+                          </span>
+                        </dd>
+                      </>
+                    )}
+
+                    <dt className="at-meta-label">{t("agent-tree.detail_depth")}</dt>
+                    <dd className="at-meta-value at-meta-mono">{`D${selectedNode.depth}`}</dd>
+
+                    {formatRuntimeTag(selectedNode) && (
+                      <>
+                        <dt className="at-meta-label">{t("agent-tree.detail_runtime")}</dt>
+                        <dd className="at-meta-value at-meta-mono">{formatRuntimeTag(selectedNode)}</dd>
+                      </>
+                    )}
+
+                    {selectedNode.cwd && (
+                      <>
+                        <dt className="at-meta-label">{t("agent-tree.detail_cwd")}</dt>
+                        <dd className="at-meta-value at-meta-mono">{selectedNode.cwd}</dd>
+                      </>
+                    )}
+
+                    {(selectedNode.todo_title || selectedNode.todo_id) && (
+                      <>
+                        <dt className="at-meta-label">{t("agent-tree.detail_todo")}</dt>
+                        <dd className="at-meta-value">{selectedNode.todo_title || selectedNode.todo_id}</dd>
+                      </>
+                    )}
+
+                    {selectedNode.updated_at && (
+                      <>
+                        <dt className="at-meta-label">{t("agent-tree.detail_updated")}</dt>
+                        <dd className="at-meta-value">{ago(selectedNode.updated_at)}</dd>
+                      </>
+                    )}
+
+                    <dt className="at-meta-label">{t("agent-tree.detail_children")}</dt>
+                    <dd className="at-meta-value">
+                      {t("agent-tree.detail_active_count", {
+                        active: selectedNode.active_child_count,
+                        total: selectedNode.child_count,
+                      })}
+                    </dd>
+
+                    <dt className="at-meta-label">{t("agent-tree.detail_descendants")}</dt>
+                    <dd className="at-meta-value">
+                      {t("agent-tree.detail_active_count", {
+                        active: selectedNode.active_descendant_count,
+                        total: selectedNode.descendant_count,
+                      })}
+                    </dd>
+                  </dl>
+
+                  {selectedNode.current_activity && (
+                    <section className="at-section">
+                      <div className="at-section-title">{t("agent-tree.activity_label")}</div>
+                      <div className="at-box" data-testid="tree-detail-activity">
+                        {selectedNode.current_activity}
+                      </div>
+                    </section>
+                  )}
+
+                  <section className="at-section">
+                    <div className="at-section-title">{t("agent-tree.output_label")}</div>
+                    <div
+                      className={cx("at-box", !selectedNode.output_preview && "at-box--muted")}
+                      data-testid="tree-detail-output"
+                    >
+                      {selectedNode.output_preview || t("agent-tree.no_output")}
+                    </div>
+                  </section>
+                </div>
+              ) : selectedSessionTarget ? (
+                <div className="at-detail-session-body">
+                  <Suspense
+                    fallback={
+                      <div className="at-session-loading" role="status" aria-label={t("agent-tree.session_loading")}>
+                        <Loading />
+                      </div>
+                    }
+                  >
+                    <AgentTreeSessionPane
+                      mid={selectedSessionTarget.mid}
+                      sid={selectedSessionTarget.sid}
+                      assistant={selectedSessionTarget.assistant}
+                      manager={manager}
+                    />
+                  </Suspense>
+                </div>
+              ) : (
+                <div className="at-detail-scroll">
+                  <div className="at-state-box" data-testid="tree-detail-session-unavailable">
+                    <span className="at-state-icon" aria-hidden="true">
+                      <Icon name="chat" size={20} />
+                    </span>
+                    <h2 className="at-state-title">{t("agent-tree.session_unavailable_title")}</h2>
+                    <p className="at-state-hint">{t("agent-tree.session_unavailable_hint")}</p>
+                    <Button tone="secondary" size="sm" onClick={() => handleDetailModeChange("overview")}>
+                      {t("agent-tree.switch_to_overview")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="at-state-box">
               <span className="at-state-icon" aria-hidden="true">

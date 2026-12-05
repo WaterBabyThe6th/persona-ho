@@ -525,7 +525,8 @@ func (s *Service) agentNameFromModel(ctx context.Context, machine, id string) (t
 	}
 	if err == nil {
 		reason = "model_call_failed"
-		reply, err = s.purposeModel("inbox.triage").Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent})}}, MaxTokens: 256, BoundOutput: true})
+		lang := agentSessionNameLanguage(s.hello(ctx).Locale)
+		reply, err = s.purposeModel("inbox.triage").Chat(ctx, ai.Request{System: prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: lang}), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent})}}, MaxTokens: 256, BoundOutput: true})
 		if ai.IsNotConfigured(err) {
 			reason = "model_not_configured"
 		}
@@ -635,6 +636,16 @@ func (s *Service) agentDisplay(machine string, c proto.Session) (title string, r
 	return r.Title, false
 }
 
+// agentSessionNameLanguage 将用户配置的 locale 解析为 agents/session_name.md 的目标语言，未配置时默认简体中文。
+func agentSessionNameLanguage(locale string) string {
+	switch l := i18n.Lang(locale).Or(i18n.Default); l {
+	case i18n.ZhHans:
+		return "zh-Hans"
+	default:
+		return l.Name()
+	}
+}
+
 func (s *Service) putInitialAgentTitle(ctx context.Context, machine, id, title string) error {
 	b := &s.agentNames
 	b.mu.Lock()
@@ -647,6 +658,52 @@ func (s *Service) putInitialAgentTitle(ctx context.Context, machine, id, title s
 	r.Machine, r.Session = machine, id
 	r.InitialTitle = title
 	return s.putAgentNameLocked(ctx, key, r)
+}
+
+// setInitialTaskAgentTitle 为非 herdr 运行时（如 Antigravity companion）的 Agent 会话写入人类可读的本地化任务标题，
+// 避免外部 CLI 自动生成的英文摘要覆盖任务标题；用户手动改名与显式 /autoname 仍始终优先生效。
+func (s *Service) setInitialTaskAgentTitle(ctx context.Context, machine string, c proto.Session, taskTitle string) {
+	if c.SessionID == "" || c.HerdrTabName() != "" {
+		return
+	}
+	title := strings.TrimSpace(taskTitle)
+	if !validAgentName(title) {
+		return
+	}
+	if err := s.putInitialAgentTitle(ctx, machine, c.SessionID, title); err != nil {
+		s.logf("task start: save initial session title for %q/%q: %v", machine, c.SessionID, err)
+		return
+	}
+	s.publishSessions(machine)
+}
+
+// syncInitialAgentTitle 在后台待办标题优化完成后同步更新已写入的 InitialTitle，不覆盖手动改名或模型命名结果。
+func (s *Service) syncInitialAgentTitle(ctx context.Context, machine, id, from, to string) {
+	from = strings.TrimSpace(from)
+	to = strings.TrimSpace(to)
+	if machine == "" || id == "" || from == "" || from == to || !validAgentName(to) {
+		return
+	}
+	b := &s.agentNames
+	b.mu.Lock()
+	if !s.agentNamesLocked(ctx) {
+		b.mu.Unlock()
+		return
+	}
+	key := agentNameKey(machine, id)
+	r, ok := b.records[key]
+	if !ok || r.Manual || r.Title != "" || r.InitialTitle != from {
+		b.mu.Unlock()
+		return
+	}
+	r.InitialTitle = to
+	err := s.putAgentNameLocked(ctx, key, r)
+	b.mu.Unlock()
+	if err != nil {
+		s.logf("todo retitle: sync session title for %q/%q: %v", machine, id, err)
+		return
+	}
+	s.publishSessions(machine)
 }
 
 // nameAgentRow puts the manager's name on a row the apps get. A name the user asked for is an automatic one whatever

@@ -1368,7 +1368,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			return "", err
 		}
-		s.nameStartedAgent(sctx, am.ID, res.Session, title)
+		initialTitle := title
+		if res.Session.HerdrTabName() == "" {
+			if clean := strings.TrimSpace(task.Title); validAgentName(clean) {
+				initialTitle = clean
+			}
+		}
+		s.nameStartedAgent(sctx, am.ID, res.Session, initialTitle)
 		s.nameAgentTabLater(agentTabNameStart(am.ID, res.Session, title, a.Prompt))
 		s.recordStartSuccess(ctx, am.ID, ranLauncher(launcher, res.Instead, res.Session))
 		if tierChoice != nil {

@@ -378,5 +378,109 @@ func TestAgentNameContextBoundsAndGolden(t *testing.T) {
 		t.Fatalf("bounds: %v first=%d recent=%d", err, utf8.RuneCountInString(first), utf8.RuneCountInString(recent))
 	}
 	golden(t, "agent_session_name.system", prompts.RenderAgentSessionName())
+	golden(t, "agent_session_name.system.zh-Hans", prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: "zh-Hans"}))
+	golden(t, "agent_session_name.system.en", prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: "English"}))
+	golden(t, "agent_session_name.system.ja", prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: "日本語"}))
 	golden(t, "agent_session_name.input", prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: "Fix image export.", Recent: "user: Keep the image in the exported file.\nassistant: Checking the export path."}))
+}
+
+func TestAgentNamePromptFollowsOwnerLocale(t *testing.T) {
+	cases := []struct {
+		name     string
+		locale   string
+		wantLang string
+		contains string
+	}{
+		{name: "default_empty_is_zh_hans", locale: "", wantLang: "zh-Hans", contains: "使用简体中文"},
+		{name: "zh_hans", locale: "zh-Hans", wantLang: "zh-Hans", contains: "使用简体中文"},
+		{name: "en", locale: "en", wantLang: "English", contains: "in English"},
+		{name: "ja", locale: "ja", wantLang: "日本語", contains: "日本語で返してください"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotSystem string
+			s, f, _ := namingFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					System any `json:"system"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				raw, _ := json.Marshal(body.System)
+				gotSystem = string(raw)
+				namingReply(w, "修复 PDF 导出图片")
+			})
+			f.hello.Locale = tc.locale
+			c := f.sessions["server"][0]
+			if !s.tryAgentName(context.Background(), "server", c, time.Now()) {
+				t.Fatal("expected tryAgentName to invoke naming model")
+			}
+			wantPrompt := prompts.RenderAgentSessionNameFor(prompts.AgentSessionName{Language: tc.wantLang})
+			if !strings.Contains(wantPrompt, tc.contains) {
+				t.Fatalf("rendered prompt missing %q: %s", tc.contains, wantPrompt)
+			}
+			quoted, _ := json.Marshal(strings.TrimSpace(wantPrompt))
+			if !strings.Contains(gotSystem, strings.Trim(string(quoted), `"`)) {
+				t.Fatalf("locale=%q sent unexpected system prompt: %s", tc.locale, gotSystem)
+			}
+		})
+	}
+}
+
+func TestInitialTaskAgentTitleAndPlaceholderPolicy(t *testing.T) {
+	s, f, _ := namingFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		namingReply(w, "模型生成的新标题")
+	})
+
+	// 非 herdr companion 会话写入中文任务初始标题后，优先于外部 CLI 自动英文摘要显示，同时手动改名与显式 /autoname 仍优先。
+	agyRow := proto.Session{
+		SessionID:   "agy-1",
+		Agent:       "agy",
+		Title:       "Implement Tree Panel Switch",
+		TitleSource: proto.TitleSourceUnknown,
+		Status:      proto.StatusWorking,
+		UpdatedAt:   time.Now(),
+	}
+	f.setSessions("server", agyRow)
+	s.setInitialTaskAgentTitle(context.Background(), "server", agyRow, "实现目录树右侧切换")
+	if got := s.agentDisplayName("server", agyRow); got != "实现目录树右侧切换" {
+		t.Fatalf("initial task title = %q, want %q", got, "实现目录树右侧切换")
+	}
+
+	// 后台待办标题优化后同步更新初始标题。
+	s.syncInitialAgentTitle(context.Background(), "server", "agy-1", "实现目录树右侧切换", "右侧概览与会话切换")
+	if got := s.agentDisplayName("server", agyRow); got != "右侧概览与会话切换" {
+		t.Fatalf("synced initial title = %q, want %q", got, "右侧概览与会话切换")
+	}
+
+	// 手动改名始终覆盖 InitialTitle。
+	manualRow := agyRow
+	manualRow.Title = "用户手改标题"
+	manualRow.TitleManual = true
+	manualRow.TitleSource = proto.TitleSourceManual
+	if got := s.agentDisplayName("server", manualRow); got != "" {
+		t.Fatalf("manual rename should win, got display override %q", got)
+	}
+
+	// herdr 标签页会话保持原有 tab 命名流程，不受 setInitialTaskAgentTitle 影响。
+	herdrRow := proto.Session{
+		SessionID: "herdr-1",
+		SpaceKind: "herdr",
+		SlotID:    "w1:t1",
+		SlotName:  "tree-panel",
+	}
+	s.setInitialTaskAgentTitle(context.Background(), "server", herdrRow, "实现目录树右侧切换")
+	if got := s.agentDisplayName("server", herdrRow); got != "" {
+		t.Fatalf("herdr tab session should not receive task InitialTitle, got %q", got)
+	}
+
+	// 非 herdr 会话不持久化裸 "persona" ASCII 占位词到 InitialTitle。
+	nonHerdrFallback := proto.Session{
+		SessionID:   "agy-2",
+		Agent:       "agy",
+		Title:       "Antigravity",
+		TitleSource: proto.TitleSourcePrompt,
+	}
+	s.nameStartedAgent(context.Background(), "server", nonHerdrFallback, "persona")
+	if got := s.agentDisplayName("server", nonHerdrFallback); got != "" {
+		t.Fatalf("bare persona fallback must not be persisted on non-herdr session, got %q", got)
+	}
 }

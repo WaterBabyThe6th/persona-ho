@@ -59,5 +59,13 @@
   "child_badge_total": "子ノード {total} 件",
   "tree_aria": "エージェント階層ツリー",
   "detail_aria": "選択ノードの詳細",
+  "detail_mode_aria": "詳細パネルの表示モード",
+  "detail_tab_overview": "概要",
+  "detail_tab_session": "セッション",
+  "open_full_session": "フル画面で開く",
+  "session_loading": "セッションを読み込み中…",
+  "session_unavailable_title": "このノードにはライブセッションがありません",
+  "session_unavailable_hint": "左側のエージェントまたは会話を選択するとここでセッションを表示・操作できます。「概要」に切り替えて詳細を見ることもできます。",
+  "switch_to_overview": "概要を見る",
   "live_updated": "更新: {time}"
 }

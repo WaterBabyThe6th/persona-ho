@@ -5,7 +5,17 @@ import (
 	"strings"
 )
 
-func RenderAgentSessionName() string { return render("agents/session_name", nil) }
+// AgentSessionName 配置 Agent 自动命名系统提示词。
+// Language 为用户的目标语言（"zh-Hans" / "简体中文"、"English"、"日本語" 等）；留空时保留原有模板字节以保持兼容。
+type AgentSessionName struct {
+	Language string
+}
+
+func RenderAgentSessionName() string { return render("agents/session_name", AgentSessionName{}) }
+
+func RenderAgentSessionNameFor(v AgentSessionName) string {
+	return render("agents/session_name", v)
+}
 
 // AgentSessionNameInput contains only bounded dialogue, never machine paths or credentials.
 type AgentSessionNameInput struct {

@@ -59,5 +59,13 @@
   "child_badge_total": "{total} children",
   "tree_aria": "Agent hierarchy tree",
   "detail_aria": "Selected node details",
+  "detail_mode_aria": "Inspector view mode",
+  "detail_tab_overview": "Overview",
+  "detail_tab_session": "Session",
+  "open_full_session": "Open full page",
+  "session_loading": "Loading session…",
+  "session_unavailable_title": "No live session for this node",
+  "session_unavailable_hint": "Select an agent or conversation on the left to view and interact with its session here, or switch to Overview.",
+  "switch_to_overview": "View overview",
   "live_updated": "Updated {time}"
 }
