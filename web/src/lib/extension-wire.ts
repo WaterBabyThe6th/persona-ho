@@ -54,6 +54,11 @@ export interface Manifest {
   setup_guide?: SetupGuideSpec;
   /** The program checks a change of its settings or secrets before the hub saves it (settings.check). */
   settings_check?: boolean;
+  /**
+   * When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
+   * agent mask explicitly grants this extension id in plugins.
+   */
+  mask_gated?: boolean;
   permissions?: Permissions;
   /**
    * Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
@@ -402,6 +407,7 @@ export interface Contributes {
   computer?: NamedItem[];
   browser?: NamedItem[];
   iphone?: NamedItem[];
+  release?: NamedItem[];
   quota?: QuotaItem[];
   usage?: UsageItem[];
   providers?: ProviderItem[];

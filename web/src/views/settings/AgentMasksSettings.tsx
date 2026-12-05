@@ -89,6 +89,7 @@ function skillSourceLabel(source: string): string {
 
 type EditingMask = { item: AgentMask | null; n: number; open: boolean };
 type EditingSkill = { item: AgentSkill | null; n: number; open: boolean };
+type MaskGatedPluginOption = { id: string; name: string; enabled: boolean };
 
 export function AgentMasksSettings() {
   const [masks, setMasks] = useState<AgentMask[] | null>(null);
@@ -102,10 +103,12 @@ export function AgentMasksSettings() {
   const [mainMaskId, setMainMaskId] = useState<string>("");
   const [mainManager, setMainManager] = useState<string>("assistant");
   const [supportsMainMask, setSupportsMainMask] = useState(false);
+  const [gatedPlugins, setGatedPlugins] = useState<MaskGatedPluginOption[]>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const masksCtrl = useRef<AbortController | null>(null);
   const skillsCtrl = useRef<AbortController | null>(null);
+  const gatedPluginsCtrl = useRef<AbortController | null>(null);
 
   const loadMasks = useCallback(async () => {
     masksCtrl.current?.abort();
@@ -153,6 +156,34 @@ export function AgentMasksSettings() {
     }
   }, []);
 
+  const loadGatedPlugins = useCallback(async () => {
+    gatedPluginsCtrl.current?.abort();
+    const controller = new AbortController();
+    gatedPluginsCtrl.current = controller;
+    type ExtRow = { id?: string; name?: string; enabled?: boolean; mask_gated?: boolean };
+    type ExtResp = { extensions?: ExtRow[]; plugins?: ExtRow[] };
+    const extract = (res: ExtResp | null | undefined): MaskGatedPluginOption[] => {
+      const list = res?.extensions ?? res?.plugins ?? [];
+      return list
+        .filter((item): item is ExtRow & { id: string } => Boolean(item?.mask_gated && item?.id))
+        .map((item) => ({ id: item.id, name: item.name || item.id, enabled: Boolean(item.enabled) }));
+    };
+    try {
+      const res = await api<ExtResp>("/extensions", { signal: controller.signal });
+      if (mountedRef.current && !controller.signal.aborted) setGatedPlugins(extract(res));
+      return;
+    } catch (e) {
+      if (controller.signal.aborted || isAbort(e)) return;
+      // 兼容旧版 /plugins 路由，拉取失败时静默忽略不影响面具编辑。
+    }
+    try {
+      const res = await api<ExtResp>("/plugins", { signal: controller.signal });
+      if (mountedRef.current && !controller.signal.aborted) setGatedPlugins(extract(res));
+    } catch {
+      // 容错：静默忽略
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     void loadMasks();
@@ -162,6 +193,7 @@ export function AgentMasksSettings() {
       mountedRef.current = false;
       masksCtrl.current?.abort();
       skillsCtrl.current?.abort();
+      gatedPluginsCtrl.current?.abort();
     };
   }, [loadMasks, loadSkills, loadMainMask]);
 
@@ -177,8 +209,10 @@ export function AgentMasksSettings() {
     }
   };
 
-  const openMaskDialog = (item: AgentMask | null) =>
+  const openMaskDialog = (item: AgentMask | null) => {
+    void loadGatedPlugins();
     setEditingMask((prev) => ({ item, n: (prev?.n ?? 0) + 1, open: true }));
+  };
   const openSkillDialog = (item: AgentSkill | null) =>
     setEditingSkill((prev) => ({ item, n: (prev?.n ?? 0) + 1, open: true }));
 
@@ -464,6 +498,7 @@ export function AgentMasksSettings() {
           open={editingMask.open}
           editing={editingMask.item}
           managedSkills={skills ?? []}
+          gatedPlugins={gatedPlugins}
           onClose={() => setEditingMask((prev) => (prev ? { ...prev, open: false } : null))}
           onSaved={(saved, created) => {
             setMasks((prev) => {
@@ -498,12 +533,14 @@ function MaskEditorDialog({
   open,
   editing,
   managedSkills,
+  gatedPlugins,
   onClose,
   onSaved,
 }: {
   open: boolean;
   editing: AgentMask | null;
   managedSkills: AgentSkill[];
+  gatedPlugins: MaskGatedPluginOption[];
   onClose: () => void;
   onSaved: (mask: AgentMask, created: boolean) => void;
 }) {
@@ -543,6 +580,14 @@ function MaskEditorDialog({
 
   const toggleSkill = (slug: string) => {
     setSelectedSkills((prev) => (prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]));
+  };
+
+  const selectedPlugins = parseCommaList(pluginsText);
+  const toggleGatedPlugin = (pluginId: string) => {
+    const next = selectedPlugins.includes(pluginId)
+      ? selectedPlugins.filter((id) => id !== pluginId)
+      : [...selectedPlugins, pluginId];
+    setPluginsText(next.join(", "));
   };
 
   const addCustomSkill = () => {
@@ -906,9 +951,47 @@ function MaskEditorDialog({
           <label htmlFor={ids.plugins} className="block text-xs font-medium text-ink-2">
             {t("agent-masks.field_plugins")}
           </label>
+          {gatedPlugins.length > 0 && (
+            <div className="mt-1.5 rounded-control bg-inset p-2.5 shadow-hairline" data-testid="agent-mask-gated-plugins">
+              <div className="text-submeta font-medium text-ink-3">{t("agent-masks.field_plugins_gated")}</div>
+              <p className="mt-0.5 text-submeta text-ink-3">{t("agent-masks.field_plugins_gated_hint")}</p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {gatedPlugins.map((plugin) => {
+                  const checked = selectedPlugins.includes(plugin.id);
+                  return (
+                    <label
+                      key={plugin.id}
+                      className={cx(
+                        "inline-flex cursor-pointer items-center gap-1.5 rounded-control px-2.5 py-1 text-label transition-colors",
+                        checked
+                          ? "bg-accent-tint font-medium text-accent-ink"
+                          : "bg-surface text-ink-2 shadow-btn hover:bg-hover hover:text-ink",
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={busy}
+                        onChange={() => toggleGatedPlugin(plugin.id)}
+                        className="accent-accent"
+                        data-mask-plugin-checkbox={plugin.id}
+                      />
+                      <span>{plugin.name}</span>
+                      <span className="font-mono text-submeta text-ink-3">({plugin.id})</span>
+                      {!plugin.enabled && (
+                        <span className="rounded-full bg-surface px-1.5 py-0.5 text-submeta text-ink-3 shadow-hairline">
+                          {t("agent-masks.field_plugins_disabled_tag")}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <input
             id={ids.plugins}
-            className={cx(settingsInputClass, "mt-1 font-mono")}
+            className={cx(settingsInputClass, "mt-1.5 font-mono")}
             value={pluginsText}
             placeholder={t("agent-masks.field_plugins_placeholder")}
             disabled={busy}

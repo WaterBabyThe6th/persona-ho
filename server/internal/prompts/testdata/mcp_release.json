@@ -1,0 +1,356 @@
+{
+  "release_deploy/en": {
+    "Name": "release_deploy",
+    "Description": "Dispatch a controlled deployment of `ref` (defaulting to the integration branch) in a detached process tree after mandatory Owner confirmation. Verifies `expected_commit` before and after approval, records an atomic job state file, and returns `job_id` immediately while the runner survives service restarts and reports back automatically.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "expected_commit",
+        "reason"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Git ref to deploy (defaults to the configured integration_branch)"
+        },
+        "expected_commit": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) resolved by ref to prevent TOCTOU drift"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Release reason and verification highlights shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_deploy/ja": {
+    "Name": "release_deploy",
+    "Description": "Dispatch a controlled deployment of `ref` (defaulting to the integration branch) in a detached process tree after mandatory Owner confirmation. Verifies `expected_commit` before and after approval, records an atomic job state file, and returns `job_id` immediately while the runner survives service restarts and reports back automatically.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "expected_commit",
+        "reason"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Git ref to deploy (defaults to the configured integration_branch)"
+        },
+        "expected_commit": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) resolved by ref to prevent TOCTOU drift"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Release reason and verification highlights shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_deploy/zh-Hans": {
+    "Name": "release_deploy",
+    "Description": "Dispatch a controlled deployment of `ref` (defaulting to the integration branch) in a detached process tree after mandatory Owner confirmation. Verifies `expected_commit` before and after approval, records an atomic job state file, and returns `job_id` immediately while the runner survives service restarts and reports back automatically.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "expected_commit",
+        "reason"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string",
+          "description": "Git ref to deploy (defaults to the configured integration_branch)"
+        },
+        "expected_commit": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) resolved by ref to prevent TOCTOU drift"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Release reason and verification highlights shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_merge_dev/en": {
+    "Name": "release_merge_dev",
+    "Description": "Merge an allowed source branch into the configured integration branch with `--no-ff` after mandatory Owner confirmation. Verifies `expected_head` before and after approval to prevent TOCTOU drift. Never pushes to remotes.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch",
+        "expected_head",
+        "summary"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "expected_head": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) of branch to prevent TOCTOU drift"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Concise verification summary (P0 gate, PPE and QA evidence) shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_merge_dev/ja": {
+    "Name": "release_merge_dev",
+    "Description": "Merge an allowed source branch into the configured integration branch with `--no-ff` after mandatory Owner confirmation. Verifies `expected_head` before and after approval to prevent TOCTOU drift. Never pushes to remotes.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch",
+        "expected_head",
+        "summary"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "expected_head": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) of branch to prevent TOCTOU drift"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Concise verification summary (P0 gate, PPE and QA evidence) shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_merge_dev/zh-Hans": {
+    "Name": "release_merge_dev",
+    "Description": "Merge an allowed source branch into the configured integration branch with `--no-ff` after mandatory Owner confirmation. Verifies `expected_head` before and after approval to prevent TOCTOU drift. Never pushes to remotes.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch",
+        "expected_head",
+        "summary"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "expected_head": {
+          "type": "string",
+          "description": "Expected commit SHA (7 to 40 hex chars) of branch to prevent TOCTOU drift"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Concise verification summary (P0 gate, PPE and QA evidence) shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_preflight/en": {
+    "Name": "release_preflight",
+    "Description": "Run read-only preflight checks for merging a feature branch into the integration branch and deploying: clean worktree, allowed branch prefix, conflict-free `git merge-tree` dry run, privacy scan, lock availability, deploy script permissions, and detached runner readiness. Changes nothing.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "run_privacy_check": {
+          "type": "boolean",
+          "description": "Whether to run scripts/privacy_check.py over integration..branch when present (default true)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_preflight/ja": {
+    "Name": "release_preflight",
+    "Description": "Run read-only preflight checks for merging a feature branch into the integration branch and deploying: clean worktree, allowed branch prefix, conflict-free `git merge-tree` dry run, privacy scan, lock availability, deploy script permissions, and detached runner readiness. Changes nothing.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "run_privacy_check": {
+          "type": "boolean",
+          "description": "Whether to run scripts/privacy_check.py over integration..branch when present (default true)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_preflight/zh-Hans": {
+    "Name": "release_preflight",
+    "Description": "Run read-only preflight checks for merging a feature branch into the integration branch and deploying: clean worktree, allowed branch prefix, conflict-free `git merge-tree` dry run, privacy scan, lock availability, deploy script permissions, and detached runner readiness. Changes nothing.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "branch"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "description": "Source branch name matching the configured allowed_branch_prefix"
+        },
+        "run_privacy_check": {
+          "type": "boolean",
+          "description": "Whether to run scripts/privacy_check.py over integration..branch when present (default true)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_rollback/en": {
+    "Name": "release_rollback",
+    "Description": "Dispatch a controlled rollback to a verified backup in a detached process tree after mandatory Owner confirmation. Leave `backup_id` empty to roll back to the latest backup in `backups_dir`. Returns `job_id` immediately and reports back after restart.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string",
+          "description": "Optional backup directory name (backup-*) in backups_dir; omit to use the latest backup"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Reason for rollback shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_rollback/ja": {
+    "Name": "release_rollback",
+    "Description": "Dispatch a controlled rollback to a verified backup in a detached process tree after mandatory Owner confirmation. Leave `backup_id` empty to roll back to the latest backup in `backups_dir`. Returns `job_id` immediately and reports back after restart.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string",
+          "description": "Optional backup directory name (backup-*) in backups_dir; omit to use the latest backup"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Reason for rollback shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_rollback/zh-Hans": {
+    "Name": "release_rollback",
+    "Description": "Dispatch a controlled rollback to a verified backup in a detached process tree after mandatory Owner confirmation. Leave `backup_id` empty to roll back to the latest backup in `backups_dir`. Returns `job_id` immediately and reports back after restart.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "reason"
+      ],
+      "properties": {
+        "backup_id": {
+          "type": "string",
+          "description": "Optional backup directory name (backup-*) in backups_dir; omit to use the latest backup"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Reason for rollback shown on the Owner confirmation card"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_status/en": {
+    "Name": "release_status",
+    "Description": "Inspect the controlled release repository, running version, available rollback backups, active lock state, and recent release jobs. Pass `job_id` to inspect one job and its trailing log lines. Read-only; changes nothing.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Optional release job id to inspect in detail with trailing log lines"
+        },
+        "log_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Number of trailing log lines to include when job_id is given (default 40)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_status/ja": {
+    "Name": "release_status",
+    "Description": "Inspect the controlled release repository, running version, available rollback backups, active lock state, and recent release jobs. Pass `job_id` to inspect one job and its trailing log lines. Read-only; changes nothing.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Optional release job id to inspect in detail with trailing log lines"
+        },
+        "log_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Number of trailing log lines to include when job_id is given (default 40)"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "release_status/zh-Hans": {
+    "Name": "release_status",
+    "Description": "Inspect the controlled release repository, running version, available rollback backups, active lock state, and recent release jobs. Pass `job_id` to inspect one job and its trailing log lines. Read-only; changes nothing.",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Optional release job id to inspect in detail with trailing log lines"
+        },
+        "log_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Number of trailing log lines to include when job_id is given (default 40)"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

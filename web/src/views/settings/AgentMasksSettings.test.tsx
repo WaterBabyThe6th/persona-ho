@@ -410,4 +410,54 @@ describe("AgentMasksSettings", () => {
     expect(writes[1]).toEqual({ manager: "assistant", body: { main_mask: "" } });
     expect(host.querySelector('[data-testid="agent-mask-main-badge-auditor"]')).toBeNull();
   });
+
+  it("displays mask-gated plugins in the editor and toggles plugin grant", async () => {
+    const requests: { method: string; path: string; body?: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://hub.example.com").pathname;
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        requests.push({ method, path, body });
+        if (path === "/api/v1/agent-masks" && method === "GET") return json({ masks: [SAMPLE_MASK] });
+        if (path === "/api/v1/agent-skills" && method === "GET") return json({ skills: [] });
+        if (path === "/api/v1/extensions" && method === "GET") {
+          return json({
+            extensions: [
+              { id: "release", name: "受控上线发布", enabled: false, mask_gated: true },
+              { id: "ordinary", name: "普通插件", enabled: true, mask_gated: false },
+            ],
+          });
+        }
+        if (path === "/api/v1/agent-masks/auditor" && method === "PUT") {
+          return json({ mask: { ...SAMPLE_MASK, ...body } });
+        }
+        return json({});
+      }),
+    );
+
+    act(() => root.render(<AgentMasksSettings />));
+    await flush();
+
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="agent-mask-edit-auditor"]')!.click());
+    await flush();
+
+    const gatedBox = document.body.querySelector('[data-testid="agent-mask-gated-plugins"]');
+    expect(gatedBox).not.toBeNull();
+    expect(gatedBox?.textContent).toContain("release");
+    expect(gatedBox?.textContent).not.toContain("ordinary");
+
+    const releaseCb = document.body.querySelector<HTMLInputElement>('[data-mask-plugin-checkbox="release"]')!;
+    expect(releaseCb.checked).toBe(false);
+    act(() => releaseCb.click());
+    await flush();
+    expect(document.body.querySelector<HTMLInputElement>('[data-testid="agent-mask-plugins"]')?.value).toContain("release");
+
+    act(() => document.body.querySelector<HTMLButtonElement>('[data-testid="agent-mask-save"]')!.click());
+    await flush();
+
+    const put = requests.find((r) => r.method === "PUT" && r.path === "/api/v1/agent-masks/auditor");
+    expect((put?.body as { plugins?: string[] })?.plugins).toEqual(["vuln-scanner", "release"]);
+  });
 });

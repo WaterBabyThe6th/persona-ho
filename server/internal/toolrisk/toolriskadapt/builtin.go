@@ -43,6 +43,7 @@ var builtinTools = map[string]toolrisk.Class{
 	"agent_send":             localWrite,
 	"agent_start":            identityOnly, // secret_env hands the owner's secrets over on the secret handoff card, as secret_run
 	"agent_supervise":        localWrite,
+	"agent_masks":            readOnly,   // lists or inspects configured agent masks
 	"agent_switch":           localWrite, // moves Agents the owner named; the default launcher (money) is unchanged
 	"agent_transfer":         localWrite,
 	"agent_unarchive":        localWrite,
@@ -221,6 +222,13 @@ var builtinTools = map[string]toolrisk.Class{
 	// places/
 	"list_places": readOnly,
 	"save_place":  localWrite,
+
+	// release/
+	"release_deploy":    irreversible, // deploys and restarts the service via detached release runner
+	"release_merge_dev": irreversible, // merges a feature branch into the integration branch
+	"release_preflight": readOnly,     // read-only preflight checks
+	"release_rollback":  irreversible, // rolls back the service to a backup release
+	"release_status":    readOnly,     // read-only release repository and job status
 
 	// repositories/
 	"repository_add": localWrite,

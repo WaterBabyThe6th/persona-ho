@@ -56,8 +56,11 @@ type Manifest struct {
 	Secrets       []SecretSpec    `json:"secrets,omitempty"`
 	SetupGuide    *SetupGuideSpec `json:"setup_guide,omitempty"`
 	// The program checks a change of its settings or secrets before the hub saves it (settings.check).
-	SettingsCheck bool         `json:"settings_check,omitempty"`
-	Permissions   *Permissions `json:"permissions,omitempty"`
+	SettingsCheck bool `json:"settings_check,omitempty"`
+	// When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
+	// agent mask explicitly grants this extension id in plugins.
+	MaskGated   bool         `json:"mask_gated,omitempty"`
+	Permissions *Permissions `json:"permissions,omitempty"`
 	// Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
 	// "Command-line programs (tools)", #4507). Installing them is a permission. Hubs before them refuse the manifest.
 	Tools []ToolSpec `json:"tools,omitempty"`
@@ -341,6 +344,7 @@ type Contributes struct {
 	Computer            []NamedItem              `json:"computer,omitempty"`
 	Browser             []NamedItem              `json:"browser,omitempty"`
 	Iphone              []NamedItem              `json:"iphone,omitempty"`
+	Release             []NamedItem              `json:"release,omitempty"`
 	Quota               []QuotaItem              `json:"quota,omitempty"`
 	Usage               []UsageItem              `json:"usage,omitempty"`
 	Providers           []ProviderItem           `json:"providers,omitempty"`
@@ -384,7 +388,7 @@ func (v *Contributes) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	declared := map[string]json.RawMessage{}
-	for _, key := range []string{"connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging"} {
+	for _, key := range []string{"connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "release", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging"} {
 		if value, ok := extra[key]; ok {
 			declared[key] = value
 			delete(extra, key)
@@ -416,7 +420,7 @@ func (v Contributes) MarshalJSON() ([]byte, error) {
 	}
 	for key, value := range v.AdditionalProperties {
 		switch key {
-		case "connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging":
+		case "connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "release", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging":
 			continue
 		}
 		fields[key] = value

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -136,6 +138,8 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		return []proto.Tool{}, nil
 	}
 	defer func() {
+		// 闸门 1（列举过滤）：任何受 MaskGated 保护的扩展工具仅对绑定含该插件面具的会话可见。
+		result = s.filterMaskGatedTools(ctx, machine, session, result)
 		result = localizedMCPTools(visibility.Filter(result, compat.MCPToolIdentity), s.toolLanguage(ctx))
 	}()
 	if assistant && !s.assistantDiscovery(ctx, machine, session) {
@@ -290,6 +294,12 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.agentKnowledgeCall(ctx, name, args)
 	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
+		// 闸门 2（调用前硬拦截）：受 MaskGated 保护的工具必须经面具插件白名单鉴权通过后方可进入 extmgr。
+		if callerMaskID, res, refused := s.pluginGateRefusal(ctx, machine, session, origin, name); refused {
+			return res
+		} else if callerMaskID != "" {
+			ctx = extmgr.WithCallerMaskID(ctx, callerMaskID)
+		}
 		if s.ext.ConnectorTool(name) { // a connector is told where the call comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
 			ownerCaller := false
@@ -592,4 +602,88 @@ func (s *Service) toolLanguage(ctx context.Context) string {
 		return ""
 	}
 	return string(s.lang(ctx))
+}
+
+// toolPluginGate 查询扩展工具是否受面具插件白名单（MaskGated）保护。
+func (s *Service) toolPluginGate(name string) (string, bool) {
+	if s.pluginGate == nil || name == "" {
+		return "", false
+	}
+	return s.pluginGate.ToolPluginGate(name)
+}
+
+// filterMaskGatedTools 在工具列举返回前实施闸门 1 过滤：
+// 任何声明 MaskGated 的扩展工具仅对绑定了包含该插件 ID 面具的会话可见；
+// 未归属发现、Guest、Inbox、无面具或 DB 故障时一律 fail-closed 剔除。
+func (s *Service) filterMaskGatedTools(ctx context.Context, machine, session string, tools []proto.Tool) []proto.Tool {
+	if s.pluginGate == nil || len(tools) == 0 {
+		return tools
+	}
+	hasGated := false
+	for _, t := range tools {
+		if _, gated := s.toolPluginGate(t.Name); gated {
+			hasGated = true
+			break
+		}
+	}
+	if !hasGated {
+		return tools
+	}
+	var allowed []string
+	var ok bool
+	if machine != "" && session != "" {
+		_, allowed, ok = s.sessionAllowedPlugins(ctx, machine, session)
+	}
+	out := make([]proto.Tool, 0, len(tools))
+	for _, t := range tools {
+		pluginID, gated := s.toolPluginGate(t.Name)
+		if !gated {
+			out = append(out, t)
+			continue
+		}
+		if ok && slices.Contains(allowed, pluginID) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// pluginGateRefusal 在工具进入 extmgr.CallTool 前实施闸门 2 硬拦截（Fail-Closed）并记录审计日志。
+// 校验通过时返回调用方生效面具 ID（用于下游审计落盘）。
+func (s *Service) pluginGateRefusal(ctx context.Context, machine, session, origin, name string) (string, proto.ToolResult, bool) {
+	pluginID, gated := s.toolPluginGate(name)
+	if !gated {
+		return "", proto.ToolResult{}, false
+	}
+	if origin == OriginInbox {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s origin=%s tool=%s plugin=%s reason=inbox",
+			machine, short(session), origin, name, pluginID)
+		return "", proto.TextResult("unknown tool "+name, true), true
+	}
+	if strings.TrimSpace(machine) == "" || strings.TrimSpace(session) == "" {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=unattributed",
+			machine, short(session), name, pluginID)
+		return "", proto.TextResult("unknown tool "+name, true), true
+	}
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=guest_lookup_error err=%v",
+			machine, short(session), name, pluginID, err)
+		return "", proto.TextResult("tool unavailable for the moment: "+name, true), true
+	} else if guest {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=guest",
+			machine, short(session), name, pluginID)
+		return "", proto.TextResult("unknown tool "+name, true), true
+	}
+	maskID, allowed, ok := s.sessionAllowedPlugins(ctx, machine, session)
+	if !ok {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=fail_closed",
+			machine, short(session), name, pluginID)
+		return "", proto.TextResult("tool unavailable for the moment: "+name, true), true
+	}
+	if !slices.Contains(allowed, pluginID) {
+		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s mask=%q tool=%s plugin=%s reason=plugin_not_granted",
+			machine, short(session), maskID, name, pluginID)
+		return "", proto.TextResult(fmt.Sprintf("tool %s requires an agent mask with plugin %q", name, pluginID), true), true
+	}
+	return maskID, proto.ToolResult{}, false
 }

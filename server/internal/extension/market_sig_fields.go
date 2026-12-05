@@ -152,6 +152,7 @@ var catalogItemTypes = map[string]reflect.Type{
 	"shortcuts":        reflect.TypeFor[ShortcutItem](),
 	"computer":         reflect.TypeFor[ComputerItem](),
 	"iphone":           reflect.TypeFor[ComputerItem](),
+	"release":          reflect.TypeFor[ComputerItem](),
 
 	"repository_providers": reflect.TypeFor[RepositoryProviderItem](),
 	"disk_offload":         reflect.TypeFor[DiskOffloadItem](),

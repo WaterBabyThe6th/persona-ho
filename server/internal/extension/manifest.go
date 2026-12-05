@@ -64,8 +64,11 @@ type Manifest struct {
 	SetupGuide    setupGuide      `json:"setup_guide,omitzero"`
 	// SettingsCheck: the program checks a change of its settings or secrets before the hub saves it (settings.check,
 	// configured.go, #5906).
-	SettingsCheck bool        `json:"settings_check,omitempty"`
-	Permissions   Permissions `json:"permissions,omitzero"`
+	SettingsCheck bool `json:"settings_check,omitempty"`
+	// MaskGated 为 true 时，该扩展暴露的 MCP 工具默认对所有会话不可见且不可调用，
+	// 仅当调用方会话绑定的人格面具 AgentMask.Plugins 显式包含本扩展 ID 时才授予权限。
+	MaskGated   bool        `json:"mask_gated,omitempty"`
+	Permissions Permissions `json:"permissions,omitzero"`
 	// Tools are command-line programs the hub installs for it (tools.go); Auth says it signs in (auth.* methods).
 	// Hubs before them refuse the manifest (strict), so an extension using them asks for a newer hub in engines.
 	Tools []ToolSpec `json:"tools,omitempty"`

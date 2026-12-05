@@ -40,7 +40,8 @@ func (h *Manager) extensionSettings() []selfSetting {
 	l := h.userLang()
 	var out []selfSetting
 	for _, p := range h.extensions.reg.Snapshots() {
-		if p.ReadOnly() || p.Record.Source == extension.SourceDev {
+		// MaskGated 受控扩展（如 release）禁止通过 persona_settings 启停或改写配置，仅允许 Owner 在设置页维护。
+		if p.ReadOnly() || p.Record.Source == extension.SourceDev || (p.Manifest != nil && p.Manifest.MaskGated) {
 			continue
 		}
 		id, name := p.Record.ID, extensionDisplayName(p)

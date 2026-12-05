@@ -70,6 +70,7 @@ func (h *Manager) Run(ctx context.Context) error {
 	go h.pageLoop(ctx)
 	go h.sentLedgerLoop(ctx)
 	go h.larkSyncLoop(ctx) // the Lark user sync's daily runs (larksync_host.go)
+	go h.releaseReceiptLoop(ctx)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
 	close(h.started)
@@ -383,6 +384,7 @@ func (h *Manager) BusUp() {
 	h.reportSent = nil
 	h.reportMu.Unlock()
 	h.sendReport()
+	h.release.signalWake()
 }
 
 // Request takes the hub's extensions.* calls (handled false: not one).
@@ -790,6 +792,7 @@ func (h *Manager) AgentTools(ctx context.Context, assistant bool) (agents, assis
 		return nil, nil
 	}
 	agents = h.connectors.ToolsFor(ctx, true)
+	agents = append(agents, h.releaseTools()...)
 	if assistant {
 		assistantOnly = append(assistantOnly, h.computerTools()...)
 		assistantOnly = append(assistantOnly, h.browserTools()...)
@@ -831,6 +834,8 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 			}
 		}
 		return h.callConnector(ctx, asker{machine, session}, name, args), true
+	case isReleaseTool(name):
+		return h.callReleaseTool(ctx, asker{machine, session}, name, args), true
 	case assistant && name == larkImageTool:
 		return h.callLarkImage(ctx, args), true
 	case assistant && isComputerTool(name):
@@ -852,6 +857,41 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 // ConnectorTool says whether name is a registered connector's tool (not Cua's or ego's).
 func (h *Manager) ConnectorTool(name string) bool {
 	return h.connectors != nil && h.connectors.Offers(name)
+}
+
+// ToolPluginGate 判断扩展工具 name 是否受人格面具插件白名单（Manifest.MaskGated）保护。
+// 受保护时返回所属插件 ID 与 true；普通工具返回 "", false，保持 100% 向后兼容。
+func (h *Manager) ToolPluginGate(name string) (string, bool) {
+	if h == nil || name == "" {
+		return "", false
+	}
+	if isReleaseTool(name) {
+		return releaseExtensionID, true
+	}
+	if h.connectors != nil && h.connectors.Offers(name) {
+		if c := h.connectors.Owner(name); c != nil && h.extensions != nil && h.extensions.reg != nil {
+			if p := h.extensions.reg.Snapshot(c.ID()); p != nil && p.Manifest != nil && p.Manifest.MaskGated {
+				return c.ID(), true
+			}
+		}
+	}
+	return "", false
+}
+
+type callerMaskIDKey struct{}
+
+// WithCallerMaskID 在工具调用上下文中附带经服务端鉴权后的调用方人格面具 ID（用于审计落盘）。
+func WithCallerMaskID(ctx context.Context, maskID string) context.Context {
+	if maskID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, callerMaskIDKey{}, maskID)
+}
+
+// CallerMaskID 读取工具调用上下文中经服务端鉴权后的调用方人格面具 ID。
+func CallerMaskID(ctx context.Context) string {
+	v, _ := ctx.Value(callerMaskIDKey{}).(string)
+	return v
 }
 
 // InboxVisibilityPreflight reports the provider's explicit visibility-enforcement declaration without running the tool.
@@ -892,6 +932,8 @@ func (h *Manager) ToolAccess(name string) (known, readOnly bool) {
 			name == "subscription_sources" || name == "subscription_dry_run"
 	case isOrcaBotTool(name):
 		return true, name != orcaBotSendTool
+	case isReleaseTool(name):
+		return true, isReleaseReadOnlyTool(name)
 	}
 	return false, false
 }

@@ -761,6 +761,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		saved.timelineHighlightsOn() != beforeTodoSettings.timelineHighlightsOn() ||
 		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() ||
 		strings.TrimSpace(saved.MainMask) != strings.TrimSpace(beforeTodoSettings.MainMask) {
+		if strings.TrimSpace(saved.MainMask) != strings.TrimSpace(beforeTodoSettings.MainMask) {
+			s.mcpChanges.notify()
+		}
 		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
 		})

@@ -882,6 +882,9 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 	if out, ok, err := s.extensionEventRequest(ctx, method, params); ok { // extensions' assistant.event (extension_event.go)
 		return out, err
 	}
+	if out, ok, err := s.releaseReceiptRequest(ctx, method, params); ok { // 受控发布重启后幂等回执 (release_receipt.go)
+		return out, err
+	}
 	if out, ok, err := s.kernel.Answer(ctx, method, params); ok { // the modules' (kernel/seam: the Inbox's)
 		return out, err
 	}

@@ -482,6 +482,8 @@ func (s *Service) updateAgentMask(ctx context.Context, id string, in db.AgentMas
 	if cfg := s.settings(ctx); cfg.MainMask == updated.ID && cfg.Main != "" {
 		s.recordSessionMask(context.WithoutCancel(ctx), cfg.mainRouteMachine(), cfg.Main, updated.ID, updated.Name)
 	}
+	// 面具插件白名单（Plugins）可能已变更，通知 MCP 工具发现游标刷新。
+	s.mcpChanges.notify()
 	return updated, nil
 }
 
@@ -529,29 +531,36 @@ func (s *Service) deleteAgentMask(ctx context.Context, id string) error {
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
 		})
 	}
+	// 面具删除后立即失效 MCP 工具发现缓存，防止残留已授权的受控插件工具。
+	s.mcpChanges.notify()
 	return nil
 }
 
 // ensureSessionMasksLoaded populates the hot-path session mask cache from Postgres once.
 func (s *Service) ensureSessionMasksLoaded(ctx context.Context) {
+	_ = s.ensureSessionMasksLoadedChecked(ctx)
+}
+
+// ensureSessionMasksLoadedChecked 加载 session_masks 缓存并返回 DB 读错，供权限双闸门执行 fail-closed。
+func (s *Service) ensureSessionMasksLoadedChecked(ctx context.Context) error {
 	b := &s.masks
 	b.mu.RLock()
 	loaded := b.sessionMasksLoaded
 	b.mu.RUnlock()
 	if loaded {
-		return
+		return nil
 	}
 	st := s.agentMaskDB()
 	if st == nil {
 		b.mu.Lock()
 		b.sessionMasksLoaded = true
 		b.mu.Unlock()
-		return
+		return nil
 	}
 	rows, err := st.ListSessionMasks(ctx)
 	if err != nil {
 		s.logf("agent masks: load session_masks: %v", err)
-		return
+		return err
 	}
 	b.mu.Lock()
 	if !b.sessionMasksLoaded {
@@ -567,6 +576,7 @@ func (s *Service) ensureSessionMasksLoaded(ctx context.Context) {
 		b.sessionMasksLoaded = true
 	}
 	b.mu.Unlock()
+	return nil
 }
 
 // recordSessionMask persists the mask metadata for a session and updates the in-memory hot-path cache.
@@ -600,6 +610,7 @@ func (s *Service) recordSessionMask(ctx context.Context, machineID, sessionID, m
 	if s.fleetOn() {
 		go s.publishSessions(machineID)
 	}
+	s.mcpChanges.notify()
 }
 
 // clearSessionMask 移除指定会话的 session_masks 记录与热路径缓存，用于主会话解绑或所绑面具被删除时同步状态。
@@ -622,15 +633,18 @@ func (s *Service) clearSessionMask(ctx context.Context, machineID, sessionID str
 	if s.fleetOn() {
 		go s.publishSessions(machineID)
 	}
+	s.mcpChanges.notify()
 }
 
 // syncMainSessionMask 在绑定、切换或解绑主会话面具时同步当前活跃主会话的 session_masks 记录。
 func (s *Service) syncMainSessionMask(ctx context.Context, cfg Settings, mask db.AgentMask) {
 	if cfg.Main == "" {
+		s.mcpChanges.notify()
 		return
 	}
 	machine := cfg.mainRouteMachine()
 	if machine == "" {
+		s.mcpChanges.notify()
 		return
 	}
 	if mask.ID == "" {
@@ -694,18 +708,31 @@ func (s *Service) resolveAssistantStartMask(ctx context.Context, p StartParams, 
 // 为会话可观测性与后续基于 mask.Plugins 的发布/工具权限隔离提供同构事实源。
 // Guest 与 Inbox 会话始终返回 false，确保安全边界不被绕过。
 func (s *Service) effectiveSessionMask(ctx context.Context, machineID, sessionID string) (db.AgentMask, bool) {
+	mask, ok, err := s.effectiveSessionMaskChecked(ctx, machineID, sessionID)
+	if err != nil || !ok {
+		return db.AgentMask{}, false
+	}
+	return mask, true
+}
+
+// effectiveSessionMaskChecked 解析会话生效面具并显式返回存储层错误，供权限双闸门实施 Fail-Closed 校验。
+func (s *Service) effectiveSessionMaskChecked(ctx context.Context, machineID, sessionID string) (db.AgentMask, bool, error) {
 	machineID = s.canonical(strings.TrimSpace(machineID))
 	sessionID = strings.TrimSpace(sessionID)
 	if machineID == "" || sessionID == "" {
-		return db.AgentMask{}, false
+		return db.AgentMask{}, false, nil
 	}
-	if _, guest, err := s.guestOf(ctx, machineID, sessionID); err != nil || guest {
-		return db.AgentMask{}, false
+	if _, guest, err := s.guestOf(ctx, machineID, sessionID); err != nil {
+		return db.AgentMask{}, false, err
+	} else if guest {
+		return db.AgentMask{}, false, nil
 	}
 	if origin, ok := s.managerOriginDecision(ctx, machineID, sessionID, "", false); ok && origin == OriginInbox {
-		return db.AgentMask{}, false
+		return db.AgentMask{}, false, nil
 	}
-	s.ensureSessionMasksLoaded(ctx)
+	if err := s.ensureSessionMasksLoadedChecked(ctx); err != nil {
+		return db.AgentMask{}, false, err
+	}
 	cfg := s.settings(ctx)
 	isMain := cfg.Main != "" && cfg.Main == sessionID && s.sameMachine(machineID, cfg.mainRouteMachine())
 	var maskID string
@@ -716,13 +743,39 @@ func (s *Service) effectiveSessionMask(ctx context.Context, machineID, sessionID
 		maskID, _ = s.sessionMask(machineID, sessionID)
 	}
 	if maskID == "" {
-		return db.AgentMask{}, false
+		return db.AgentMask{}, false, nil
 	}
 	mask, err := s.getAgentMask(ctx, maskID)
-	if err != nil {
-		return db.AgentMask{}, false
+	if errors.Is(err, db.ErrNotFound) {
+		return db.AgentMask{}, false, nil
 	}
-	return mask, true
+	if err != nil {
+		return db.AgentMask{}, false, err
+	}
+	return mask, true, nil
+}
+
+// sessionAllowedPlugins 返回指定会话通过生效人格面具授权的受控插件 ID 列表（排序去重）。
+// 任何存储读取失败均返回 ok=false（fail-closed）；未归属发现、Guest、Inbox、无面具或面具已删返回 nil, true。
+func (s *Service) sessionAllowedPlugins(ctx context.Context, machineID, sessionID string) (maskID string, plugins []string, ok bool) {
+	mask, hasMask, err := s.effectiveSessionMaskChecked(ctx, machineID, sessionID)
+	if err != nil {
+		s.logf("agent masks: fail-closed plugin gate for %s/%s: %v", machineID, short(sessionID), err)
+		return "", nil, false
+	}
+	if !hasMask || len(mask.Plugins) == 0 {
+		return mask.ID, nil, true
+	}
+	out := make([]string, 0, len(mask.Plugins))
+	for _, id := range mask.Plugins {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return mask.ID, out, true
 }
 
 // assistantSessionMaskContext 为已存在的助手会话解析并缓存当前应下发的 <agent_mask> 上下文块：

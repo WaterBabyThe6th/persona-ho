@@ -84,6 +84,11 @@ data class ExtensionManifest(
      * The program checks a change of its settings or secrets before the hub saves it (settings.check).
      */
     @SerialName("settings_check") val settingsCheck: Boolean? = null,
+    /**
+     * When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
+     * agent mask explicitly grants this extension id in plugins.
+     */
+    @SerialName("mask_gated") val maskGated: Boolean? = null,
     val permissions: ExtensionPermissions? = null,
     /**
      * Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
@@ -506,6 +511,7 @@ data class ExtensionContributes(
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
     val iphone: List<ExtensionNamedItem>? = null,
+    val release: List<ExtensionNamedItem>? = null,
     val quota: List<ExtensionQuotaItem>? = null,
     val usage: List<ExtensionUsageItem>? = null,
     val providers: List<ExtensionProviderItem>? = null,
@@ -552,6 +558,7 @@ private data class ExtensionContributesKnown(
     val computer: List<ExtensionNamedItem>? = null,
     val browser: List<ExtensionNamedItem>? = null,
     val iphone: List<ExtensionNamedItem>? = null,
+    val release: List<ExtensionNamedItem>? = null,
     val quota: List<ExtensionQuotaItem>? = null,
     val usage: List<ExtensionUsageItem>? = null,
     val providers: List<ExtensionProviderItem>? = null,
@@ -589,7 +596,7 @@ private data class ExtensionContributesKnown(
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "release", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "code_intelligence", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -605,6 +612,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             computer = fields.computer,
             browser = fields.browser,
             iphone = fields.iphone,
+            release = fields.release,
             quota = fields.quota,
             usage = fields.usage,
             providers = fields.providers,
@@ -652,6 +660,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             computer = value.computer,
             browser = value.browser,
             iphone = value.iphone,
+            release = value.release,
             quota = value.quota,
             usage = value.usage,
             providers = value.providers,

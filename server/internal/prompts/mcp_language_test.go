@@ -31,6 +31,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceConfigTools...)
 	newTools = append(newTools, workspaceOrchestrationTools...)
 	newTools = append(newTools, workspaceGovernanceTools...)
+	newTools = append(newTools, releaseTools...)
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)
@@ -102,6 +103,14 @@ var workspaceGovernanceTools = []string{
 
 func TestMCPWorkspaceGovernanceGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_workspace_governance.json", workspaceGovernanceTools...)
+}
+
+var releaseTools = []string{
+	"release_status", "release_preflight", "release_merge_dev", "release_deploy", "release_rollback",
+}
+
+func TestMCPReleaseGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_release.json", releaseTools...)
 }
 
 func checkMCPLanguageGolden(t *testing.T, path string, names ...string) {

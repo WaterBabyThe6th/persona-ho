@@ -471,6 +471,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 				svc.tracksChanged()
 			}
 		},
+		MCPToolsChanged: func() {
+			if svc != nil {
+				svc.mcpChanges.notify()
+			}
+		},
 		AssistantTools: func() []proto.Tool { return svc.toolsNow() },
 		// The model providers' keys that are references, for their provider extensions' details (launcher_secrets.go).
 		LauncherReferences: func(ctx context.Context) []extmgr.LauncherReference { return svc.launcherReferences(ctx) },

@@ -1089,6 +1089,17 @@ var Points = map[string]Point{
 		}
 		return c.ID, nil
 	}},
+	// release：受控上线发布扩展点（仅内置 release 扩展使用，无需常驻外部 RPC 子进程）。
+	"release": {Name: "release", Namespace: "release", Version: 1, Item: func(raw json.RawMessage) (string, error) {
+		var c ComputerItem
+		if err := strict(raw, &c); err != nil {
+			return "", err
+		}
+		if !idPattern.MatchString(c.ID) {
+			return c.ID, fmt.Errorf("release id %q: a-z0-9_-", c.ID)
+		}
+		return c.ID, nil
+	}},
 }
 
 // PointVersions are Points' versions, as initialize tells a program.

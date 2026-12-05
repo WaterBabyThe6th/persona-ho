@@ -95,6 +95,9 @@ func (l *checkLimiter) allow(id string) bool {
 // settingsCheck is the registry's SettingsCheck: extension p's program judges config and secrets.
 func (ps *extensions) settingsCheck(ctx context.Context, p *extension.Extension, config json.RawMessage, secrets map[string]string) error {
 	id := p.Record.ID
+	if id == releaseExtensionID && ps.h != nil {
+		return ps.h.checkReleaseSettings(config)
+	}
 	hp := ps.get(id)
 	if p.Record.Enabled && hp != nil && hp.proc == nil && hp.status == extensionNeedsSetup {
 		return nil // it runs only once its settings are in, so the first ones go in unchecked

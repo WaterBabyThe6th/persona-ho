@@ -96,6 +96,9 @@ type Options struct {
 	TranscriptionChanged func()
 	// TracksChanged invalidates the headless track registry after extension contributions change.
 	TracksChanged func()
+	// MCPToolsChanged 在扩展启停或配置变化可能影响 MCP 工具可见性时通知 assistant 失效发现游标。
+	// 不得阻塞或回调扩展注册表；nil 表示无监听者。
+	MCPToolsChanged func()
 	// DialRelay opens the hub's relay channel with query.
 	DialRelay func(ctx context.Context, query string) (*websocket.Conn, error)
 	// Connected says whether the bus is up now (nil: always), and Connection which connection it is: a comparable
@@ -143,6 +146,8 @@ type Manager struct {
 	browserBackends browserRegistry
 	// iphoneTurns: one iphone_do at a time per iPhone, across conversations (iphone.go, iphoneTurn).
 	iphoneTurns sync.Map
+	// release 持有内置受控发布扩展的派发锁、巡检唤醒通道与测试钩子（release_runner.go）。
+	release releaseState
 	// serving: the requests the hub relayed to the extensions being served now, a WebSocket (a voice call, an
 	// extension's live view) for as long as it is open (Serving).
 	serving atomic.Int64
