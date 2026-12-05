@@ -89,7 +89,32 @@ function skillSourceLabel(source: string): string {
 
 type EditingMask = { item: AgentMask | null; n: number; open: boolean };
 type EditingSkill = { item: AgentSkill | null; n: number; open: boolean };
-type MaskGatedPluginOption = { id: string; name: string; enabled: boolean };
+type PluginOption = { id: string; name: string; enabled: boolean };
+
+// 提供工具能力的扩展贡献点集合（纯外观、语音、技能等非工具类扩展不纳入插件工具装配候选）。
+const TOOL_CONTRIBUTION_POINTS = new Set([
+  "connectors",
+  "computer",
+  "browser",
+  "iphone",
+  "release",
+  "cloud_hosts",
+  "messaging",
+  "imessage",
+]);
+
+function providesExtensionTools(contributes?: Record<string, unknown> | null): boolean {
+  if (!contributes || typeof contributes !== "object") return true;
+  const keys = Object.keys(contributes);
+  if (keys.length === 0) return true;
+  return keys.some((k) => TOOL_CONTRIBUTION_POINTS.has(k));
+}
+
+// 仅纳入声明了 tools 能力的连接器（排除如 larksync 等仅做归档/收件箱同步、无 MCP/CLI 工具的连接器）。
+function connectorProvidesTools(capabilities?: string[] | null): boolean {
+  if (!Array.isArray(capabilities)) return true;
+  return capabilities.includes("tools");
+}
 
 export function AgentMasksSettings() {
   const [masks, setMasks] = useState<AgentMask[] | null>(null);
@@ -103,12 +128,12 @@ export function AgentMasksSettings() {
   const [mainMaskId, setMainMaskId] = useState<string>("");
   const [mainManager, setMainManager] = useState<string>("assistant");
   const [supportsMainMask, setSupportsMainMask] = useState(false);
-  const [gatedPlugins, setGatedPlugins] = useState<MaskGatedPluginOption[]>([]);
+  const [availablePlugins, setAvailablePlugins] = useState<PluginOption[]>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const masksCtrl = useRef<AbortController | null>(null);
   const skillsCtrl = useRef<AbortController | null>(null);
-  const gatedPluginsCtrl = useRef<AbortController | null>(null);
+  const pluginsCtrl = useRef<AbortController | null>(null);
 
   const loadMasks = useCallback(async () => {
     masksCtrl.current?.abort();
@@ -156,31 +181,77 @@ export function AgentMasksSettings() {
     }
   }, []);
 
-  const loadGatedPlugins = useCallback(async () => {
-    gatedPluginsCtrl.current?.abort();
+  const loadPlugins = useCallback(async () => {
+    pluginsCtrl.current?.abort();
     const controller = new AbortController();
-    gatedPluginsCtrl.current = controller;
-    type ExtRow = { id?: string; name?: string; enabled?: boolean; mask_gated?: boolean };
-    type ExtResp = { extensions?: ExtRow[]; plugins?: ExtRow[] };
-    const extract = (res: ExtResp | null | undefined): MaskGatedPluginOption[] => {
-      const list = res?.extensions ?? res?.plugins ?? [];
-      return list
-        .filter((item): item is ExtRow & { id: string } => Boolean(item?.mask_gated && item?.id))
-        .map((item) => ({ id: item.id, name: item.name || item.id, enabled: Boolean(item.enabled) }));
+    pluginsCtrl.current = controller;
+    type ExtRow = {
+      id?: string;
+      name?: string;
+      enabled?: boolean;
+      contributes?: Record<string, unknown> | null;
     };
+    type ExtResp = { extensions?: ExtRow[]; plugins?: ExtRow[] };
+    type ConnRow = {
+      id?: string;
+      name?: string;
+      enabled?: boolean;
+      config_source?: string;
+      capabilities?: string[] | null;
+    };
+    type ConnResp = { connectors?: ConnRow[] };
+
+    const fetchExtensions = async (): Promise<ExtRow[]> => {
+      try {
+        const res = await api<ExtResp>("/extensions", { signal: controller.signal });
+        return res?.extensions ?? res?.plugins ?? [];
+      } catch (e) {
+        if (controller.signal.aborted || isAbort(e)) throw e;
+      }
+      try {
+        const res = await api<ExtResp>("/plugins", { signal: controller.signal });
+        return res?.extensions ?? res?.plugins ?? [];
+      } catch {
+        return [];
+      }
+    };
+
+    const fetchConnectors = async (): Promise<ConnRow[]> => {
+      try {
+        const res = await api<ConnResp>("/connectors?all=1", { signal: controller.signal });
+        return res?.connectors ?? [];
+      } catch {
+        return [];
+      }
+    };
+
     try {
-      const res = await api<ExtResp>("/extensions", { signal: controller.signal });
-      if (mountedRef.current && !controller.signal.aborted) setGatedPlugins(extract(res));
-      return;
-    } catch (e) {
-      if (controller.signal.aborted || isAbort(e)) return;
-      // 兼容旧版 /plugins 路由，拉取失败时静默忽略不影响面具编辑。
-    }
-    try {
-      const res = await api<ExtResp>("/plugins", { signal: controller.signal });
-      if (mountedRef.current && !controller.signal.aborted) setGatedPlugins(extract(res));
+      const [extList, connList] = await Promise.all([fetchExtensions(), fetchConnectors()]);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      const byId = new Map<string, PluginOption>();
+      for (const item of extList) {
+        if (!item?.id || !providesExtensionTools(item.contributes)) continue;
+        byId.set(item.id, {
+          id: item.id,
+          name: item.name || item.id,
+          enabled: Boolean(item.enabled),
+        });
+      }
+      for (const conn of connList) {
+        if (!conn?.id || byId.has(conn.id) || conn.config_source === "extension" || !connectorProvidesTools(conn.capabilities)) continue;
+        byId.set(conn.id, {
+          id: conn.id,
+          name: conn.name || conn.id,
+          enabled: Boolean(conn.enabled),
+        });
+      }
+      const merged = Array.from(byId.values()).sort((a, b) => {
+        if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+      setAvailablePlugins(merged);
     } catch {
-      // 容错：静默忽略
+      // 容错：拉取失败或中止时静默忽略，不影响面具编辑。
     }
   }, []);
 
@@ -193,7 +264,7 @@ export function AgentMasksSettings() {
       mountedRef.current = false;
       masksCtrl.current?.abort();
       skillsCtrl.current?.abort();
-      gatedPluginsCtrl.current?.abort();
+      pluginsCtrl.current?.abort();
     };
   }, [loadMasks, loadSkills, loadMainMask]);
 
@@ -210,7 +281,7 @@ export function AgentMasksSettings() {
   };
 
   const openMaskDialog = (item: AgentMask | null) => {
-    void loadGatedPlugins();
+    void loadPlugins();
     setEditingMask((prev) => ({ item, n: (prev?.n ?? 0) + 1, open: true }));
   };
   const openSkillDialog = (item: AgentSkill | null) =>
@@ -498,7 +569,7 @@ export function AgentMasksSettings() {
           open={editingMask.open}
           editing={editingMask.item}
           managedSkills={skills ?? []}
-          gatedPlugins={gatedPlugins}
+          availablePlugins={availablePlugins}
           onClose={() => setEditingMask((prev) => (prev ? { ...prev, open: false } : null))}
           onSaved={(saved, created) => {
             setMasks((prev) => {
@@ -533,14 +604,14 @@ function MaskEditorDialog({
   open,
   editing,
   managedSkills,
-  gatedPlugins,
+  availablePlugins,
   onClose,
   onSaved,
 }: {
   open: boolean;
   editing: AgentMask | null;
   managedSkills: AgentSkill[];
-  gatedPlugins: MaskGatedPluginOption[];
+  availablePlugins: PluginOption[];
   onClose: () => void;
   onSaved: (mask: AgentMask, created: boolean) => void;
 }) {
@@ -583,7 +654,7 @@ function MaskEditorDialog({
   };
 
   const selectedPlugins = parseCommaList(pluginsText);
-  const toggleGatedPlugin = (pluginId: string) => {
+  const togglePlugin = (pluginId: string) => {
     const next = selectedPlugins.includes(pluginId)
       ? selectedPlugins.filter((id) => id !== pluginId)
       : [...selectedPlugins, pluginId];
@@ -951,12 +1022,12 @@ function MaskEditorDialog({
           <label htmlFor={ids.plugins} className="block text-xs font-medium text-ink-2">
             {t("agent-masks.field_plugins")}
           </label>
-          {gatedPlugins.length > 0 && (
-            <div className="mt-1.5 rounded-control bg-inset p-2.5 shadow-hairline" data-testid="agent-mask-gated-plugins">
-              <div className="text-submeta font-medium text-ink-3">{t("agent-masks.field_plugins_gated")}</div>
-              <p className="mt-0.5 text-submeta text-ink-3">{t("agent-masks.field_plugins_gated_hint")}</p>
+          {availablePlugins.length > 0 && (
+            <div className="mt-1.5 rounded-control bg-inset p-2.5 shadow-hairline" data-testid="agent-mask-available-plugins">
+              <div className="text-submeta font-medium text-ink-3">{t("agent-masks.field_plugins_available")}</div>
+              <p className="mt-0.5 text-submeta text-ink-3">{t("agent-masks.field_plugins_available_hint")}</p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {gatedPlugins.map((plugin) => {
+                {availablePlugins.map((plugin) => {
                   const checked = selectedPlugins.includes(plugin.id);
                   return (
                     <label
@@ -972,17 +1043,20 @@ function MaskEditorDialog({
                         type="checkbox"
                         checked={checked}
                         disabled={busy}
-                        onChange={() => toggleGatedPlugin(plugin.id)}
+                        onChange={() => togglePlugin(plugin.id)}
                         className="accent-accent"
                         data-mask-plugin-checkbox={plugin.id}
                       />
                       <span>{plugin.name}</span>
                       <span className="font-mono text-submeta text-ink-3">({plugin.id})</span>
-                      {!plugin.enabled && (
-                        <span className="rounded-full bg-surface px-1.5 py-0.5 text-submeta text-ink-3 shadow-hairline">
-                          {t("agent-masks.field_plugins_disabled_tag")}
-                        </span>
-                      )}
+                      <span
+                        className={cx(
+                          "rounded-full px-1.5 py-0.5 text-submeta shadow-hairline",
+                          plugin.enabled ? "bg-surface text-ink-2" : "bg-surface text-ink-3",
+                        )}
+                      >
+                        {t(plugin.enabled ? "agent-masks.field_plugins_enabled_tag" : "agent-masks.field_plugins_disabled_tag")}
+                      </span>
                     </label>
                   );
                 })}

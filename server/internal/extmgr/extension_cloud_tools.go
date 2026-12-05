@@ -34,8 +34,6 @@ func (h *Manager) cloudTools() []proto.Tool {
 	return []proto.Tool{mcpTool(toolCloudHosts), mcpTool(toolCloudHostAction)}
 }
 
-func isCloudTool(name string) bool { return name == toolCloudHosts || name == toolCloudHostAction }
-
 // cloudToolHost is a host with the name of the computer bound to it.
 type cloudToolHost struct {
 	wire.CloudHost

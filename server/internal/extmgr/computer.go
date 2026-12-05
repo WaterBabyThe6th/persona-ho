@@ -356,8 +356,6 @@ func (h *Manager) computerTools() []proto.Tool {
 	return []proto.Tool{mcpTool("computer_state"), mcpTool("computer_run")}
 }
 
-func isComputerTool(name string) bool { return name == "computer_state" || name == "computer_run" }
-
 // computerMost: the most of a tool's JSON the model gets back (a window's tree runs long; it can narrow with query).
 const computerMost = 60000
 

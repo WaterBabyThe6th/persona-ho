@@ -140,15 +140,15 @@ type domainTrackKinds interface {
 	DomainTrackKindsJSON(context.Context) (json.RawMessage, error)
 }
 
-// maskGatedExtensionTools 声明受人格面具插件白名单（Manifest.MaskGated）约束的扩展工具归属查询窄接口。
-type maskGatedExtensionTools interface {
-	ToolPluginGate(name string) (pluginID string, gated bool)
+// extensionToolOwner 统一查询任意扩展工具所属的插件/扩展 ID（所有插件平等遵循面具装配规则）。
+type extensionToolOwner interface {
+	ToolOwner(name string) (extensionID string, ok bool)
 }
 
 // SetExtensions gives the service the extensions' tools (before Run).
 func (s *Service) SetExtensions(e ExtensionTools) {
 	s.ext = e
-	s.pluginGate, _ = e.(maskGatedExtensionTools)
+	s.extOwner, _ = e.(extensionToolOwner)
 	s.integrationReads, _ = e.(integrationReads)
 	s.trackKindsExt, _ = e.(domainTrackKinds)
 	s.heard, _ = e.(ownerHeard)

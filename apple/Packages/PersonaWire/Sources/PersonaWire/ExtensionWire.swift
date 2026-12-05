@@ -61,9 +61,6 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
     public var setupGuide: ExtensionSetupGuideSpec?
     /// The program checks a change of its settings or secrets before the hub saves it (settings.check).
     public var settingsCheck: Bool?
-    /// When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
-    /// agent mask explicitly grants this extension id in plugins.
-    public var maskGated: Bool?
     public var permissions: ExtensionPermissions?
     /// Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
     /// "Command-line programs (tools)", #4507). Installing them is a permission. Hubs before them refuse the
@@ -75,7 +72,7 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
     public var hostIntegrations: [ExtensionHostIntegrationSpec]?
     public var upgrade: ExtensionUpgradeSpec?
 
-    public init(manifestVersion: Int = 0, id: String = "", name: String = "", version: String = "", description: String? = nil, publisher: String? = nil, homepage: String? = nil, icon: String? = nil, tags: [String]? = nil, engines: ExtensionEngines? = nil, runtime: ExtensionRuntime? = nil, node: ExtensionNodeRuntime? = nil, activationEvents: [String]? = nil, contributes: ExtensionContributes? = nil, offByDefault: [String]? = nil, depends: [ExtensionDependency]? = nil, exports: ExtensionExports? = nil, extensionPack: [ExtensionPackMember]? = nil, configuration: JSONValue? = nil, secrets: [ExtensionSecretSpec]? = nil, setupGuide: ExtensionSetupGuideSpec? = nil, settingsCheck: Bool? = nil, maskGated: Bool? = nil, permissions: ExtensionPermissions? = nil, tools: [ExtensionToolSpec]? = nil, auth: ExtensionAuthSpec? = nil, hostIntegrations: [ExtensionHostIntegrationSpec]? = nil, upgrade: ExtensionUpgradeSpec? = nil) {
+    public init(manifestVersion: Int = 0, id: String = "", name: String = "", version: String = "", description: String? = nil, publisher: String? = nil, homepage: String? = nil, icon: String? = nil, tags: [String]? = nil, engines: ExtensionEngines? = nil, runtime: ExtensionRuntime? = nil, node: ExtensionNodeRuntime? = nil, activationEvents: [String]? = nil, contributes: ExtensionContributes? = nil, offByDefault: [String]? = nil, depends: [ExtensionDependency]? = nil, exports: ExtensionExports? = nil, extensionPack: [ExtensionPackMember]? = nil, configuration: JSONValue? = nil, secrets: [ExtensionSecretSpec]? = nil, setupGuide: ExtensionSetupGuideSpec? = nil, settingsCheck: Bool? = nil, permissions: ExtensionPermissions? = nil, tools: [ExtensionToolSpec]? = nil, auth: ExtensionAuthSpec? = nil, hostIntegrations: [ExtensionHostIntegrationSpec]? = nil, upgrade: ExtensionUpgradeSpec? = nil) {
         self.manifestVersion = manifestVersion
         self.id = id
         self.name = name
@@ -98,7 +95,6 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         self.secrets = secrets
         self.setupGuide = setupGuide
         self.settingsCheck = settingsCheck
-        self.maskGated = maskGated
         self.permissions = permissions
         self.tools = tools
         self.auth = auth
@@ -129,7 +125,6 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         case secrets
         case setupGuide = "setup_guide"
         case settingsCheck = "settings_check"
-        case maskGated = "mask_gated"
         case permissions
         case tools
         case auth
@@ -161,7 +156,6 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         self.secrets = try? c.decodeIfPresent([ExtensionSecretSpec].self, forKey: .secrets)
         self.setupGuide = try? c.decodeIfPresent(ExtensionSetupGuideSpec.self, forKey: .setupGuide)
         self.settingsCheck = try? c.decodeIfPresent(Bool.self, forKey: .settingsCheck)
-        self.maskGated = try? c.decodeIfPresent(Bool.self, forKey: .maskGated)
         self.permissions = try? c.decodeIfPresent(ExtensionPermissions.self, forKey: .permissions)
         self.tools = try? c.decodeIfPresent([ExtensionToolSpec].self, forKey: .tools)
         self.auth = try? c.decodeIfPresent(ExtensionAuthSpec.self, forKey: .auth)

@@ -523,10 +523,6 @@ func (h *Manager) iphoneTools() []proto.Tool {
 	return nil
 }
 
-func isIPhoneTool(name string) bool {
-	return name == "iphone_status" || name == "iphone_look" || name == "iphone_do"
-}
-
 // iphoneApprovals: the most approvals one iphone_do may ask for (a step after another that needs one).
 const iphoneApprovals = 8
 

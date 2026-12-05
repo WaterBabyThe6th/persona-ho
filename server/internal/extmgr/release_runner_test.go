@@ -135,17 +135,17 @@ func TestReleaseReceiptLoopScanAndOrphanReconcile(t *testing.T) {
 	h.release.orphanTimeout = 10 * time.Minute
 	h.release.isUnitActive = func(_ context.Context, _ string) (bool, error) { return false, nil }
 
-	var received []assistantwire.ReleaseReceiptParams
+	var received []assistantwire.ExtensionNoticeParams
 	h.opts.Assistant = func(_ context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-		if method != assistantwire.MethodReleaseReceipt {
+		if method != assistantwire.MethodExtensionNotice {
 			return nil, errors.New("unexpected method " + method)
 		}
-		var p assistantwire.ReleaseReceiptParams
+		var p assistantwire.ExtensionNoticeParams
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
 		received = append(received, p)
-		return json.Marshal(assistantwire.ReleaseReceiptResult{Delivered: true})
+		return json.Marshal(assistantwire.ExtensionNoticeResult{Delivered: true})
 	}
 
 	// 写入两个作业：1 个已完成待通知；1 个超时 20 分钟卡在 restarting 的孤儿作业。

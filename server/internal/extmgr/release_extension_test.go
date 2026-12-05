@@ -129,16 +129,16 @@ func TestReleaseExtensionManifestDefaultsSettingsCheckAndPersonaSettingsProtecti
 	h := newReleaseTestManager(t, repoDir, scriptPath, backupsDir, stateDir, false)
 	ctx := context.Background()
 
-	// 1. 默认关闭，且声明 MaskGated=true 与 SettingsCheck=true。
+	// 1. 默认关闭，声明 SettingsCheck=true，并通过统一扩展元数据注册表暴露 ToolOwner 与 ToolAccess。
 	p := h.extensions.reg.Snapshot(releaseExtensionID)
-	if p == nil || p.Record.Enabled || !p.Manifest.MaskGated || !p.Manifest.SettingsCheck {
+	if p == nil || p.Record.Enabled || !p.Manifest.SettingsCheck {
 		t.Fatalf("unexpected release extension manifest/state: %+v", p)
 	}
 	if tools := h.releaseTools(); len(tools) != 0 {
 		t.Fatalf("disabled release extension should expose 0 tools, got %d", len(tools))
 	}
-	if pluginID, gated := h.ToolPluginGate(toolReleaseDeploy); !gated || pluginID != releaseExtensionID {
-		t.Fatalf("ToolPluginGate(release_deploy) = (%q, %v), want (release, true)", pluginID, gated)
+	if extID, ok := h.ToolOwner(toolReleaseDeploy); !ok || extID != releaseExtensionID {
+		t.Fatalf("ToolOwner(release_deploy) = (%q, %v), want (release, true)", extID, ok)
 	}
 	if known, ro := h.ToolAccess(toolReleasePreflight); !known || !ro {
 		t.Fatalf("ToolAccess(release_preflight) = (%v, %v), want (true, true)", known, ro)
@@ -147,17 +147,17 @@ func TestReleaseExtensionManifestDefaultsSettingsCheckAndPersonaSettingsProtecti
 		t.Fatalf("ToolAccess(release_deploy) = (%v, %v), want (true, false)", known, ro)
 	}
 
-	// 2. 禁止通过 persona_settings 列出或修改 release 扩展配置与开关。
+	// 2. 与其他内置扩展平等纳入 persona_settings（零特判；修改仍经 SettingsCheck 与手机审批卡）。
 	listOut, err := h.hubCall(ctx, extwire.HubSettingsList, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listRaw, _ := json.Marshal(listOut)
-	if strings.Contains(string(listRaw), "extension.release") {
-		t.Fatalf("release extension must not be exposed in persona_settings: %s", string(listRaw))
+	if !strings.Contains(string(listRaw), "extension.release") {
+		t.Fatalf("release extension should appear equally in persona_settings: %s", string(listRaw))
 	}
-	if _, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.release"}`)); err == nil {
-		t.Fatal("persona_settings get extension.release should fail")
+	if _, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.release"}`)); err != nil {
+		t.Fatalf("persona_settings get extension.release failed: %v", err)
 	}
 
 	// 3. SettingsCheck 拒绝非法配置（非 loopback health_url、world-writable 脚本、非法分支名、非 Git 仓库）。

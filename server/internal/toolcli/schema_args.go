@@ -65,7 +65,7 @@ type toolRoute struct {
 }
 
 // routeTool 将扁平工具名按确定性规则映射到 `persona <group> <action>`。
-// 零插件硬编码：任何 `<plugin>_<action>`（如 `release_merge_dev`、`mail_search`、`github_issues`）自动路由到 `<plugin> <action>`。
+// 零插件硬编码：任何 `<plugin>_<action>`（如 `mail_search`、`github_issues` 等任意扩展工具）自动路由到 `<plugin> <action>`。
 func routeTool(t proto.Tool) toolRoute {
 	name := strings.TrimSpace(t.Name)
 	group, action := splitToolRoute(name)

@@ -720,37 +720,42 @@ func (s *Service) effectiveSessionMaskChecked(ctx context.Context, machineID, se
 	return s.effectiveSessionMaskCheckedFor(ctx, machineID, sessionID, true)
 }
 
-// effectiveSessionMaskCheckedFor 在 Fail-Closed 权限双闸门中交叉校验调用方 assistant 标志：
-// 若目标 sessionID 是主会话（cfg.Main）或任意已登记的助手会话，但调用方 assistant != true，一律硬拒绝，
-// 防止普通 Coding Agent 借用主会话或助手会话 ID 绕过 MaskGated 插件权限隔离。
+// effectiveSessionMaskCheckedFor 解析会话生效的人格面具，并交叉校验调用方 assistant 标志：
+// 若目标 sessionID 是主会话（cfg.Main）或任意已登记的助手会话，但调用方 assistant != true，一律拒绝，
+// 防止普通 Coding Agent 借用主会话或助手会话 ID 越权获取其他会话的插件装配。
 func (s *Service) effectiveSessionMaskCheckedFor(ctx context.Context, machineID, sessionID string, assistant bool) (db.AgentMask, bool, error) {
+	mask, hasMask, _, err := s.effectiveSessionMaskResolvedFor(ctx, machineID, sessionID, assistant)
+	return mask, hasMask, err
+}
+
+func (s *Service) effectiveSessionMaskResolvedFor(ctx context.Context, machineID, sessionID string, assistant bool) (mask db.AgentMask, hasMask bool, spoofed bool, err error) {
 	machineID = s.canonical(strings.TrimSpace(machineID))
 	sessionID = strings.TrimSpace(sessionID)
 	if machineID == "" || sessionID == "" {
-		return db.AgentMask{}, false, nil
+		return db.AgentMask{}, false, false, nil
 	}
 	if _, guest, err := s.guestOf(ctx, machineID, sessionID); err != nil {
-		return db.AgentMask{}, false, err
+		return db.AgentMask{}, false, false, err
 	} else if guest {
-		return db.AgentMask{}, false, nil
+		return db.AgentMask{}, false, false, nil
 	}
 	if origin, ok := s.managerOriginDecision(ctx, machineID, sessionID, "", false); ok && origin == OriginInbox {
-		return db.AgentMask{}, false, nil
+		return db.AgentMask{}, false, false, nil
 	}
 	if err := s.ensureSessionMasksLoadedChecked(ctx); err != nil {
-		return db.AgentMask{}, false, err
+		return db.AgentMask{}, false, false, err
 	}
 	cfg := s.settings(ctx)
 	isMain := cfg.Main != "" && cfg.Main == sessionID && s.sameMachine(machineID, cfg.mainRouteMachine())
 	if !assistant {
 		if isMain {
 			s.logf("agent masks: denied non-assistant caller claiming main session %s/%s", machineID, short(sessionID))
-			return db.AgentMask{}, false, nil
+			return db.AgentMask{}, false, true, nil
 		}
 		if sess, ok := s.nodeSession(machineID, sessionID); ok {
 			if m, mok := s.fleetMachine(machineID); mok && m.isAssistant(sess) {
 				s.logf("agent masks: denied non-assistant caller claiming assistant session %s/%s", machineID, short(sessionID))
-				return db.AgentMask{}, false, nil
+				return db.AgentMask{}, false, true, nil
 			}
 		}
 	}
@@ -762,43 +767,58 @@ func (s *Service) effectiveSessionMaskCheckedFor(ctx context.Context, machineID,
 		maskID, _ = s.sessionMask(machineID, sessionID)
 	}
 	if maskID == "" {
-		return db.AgentMask{}, false, nil
+		return db.AgentMask{}, false, false, nil
 	}
-	mask, err := s.getAgentMask(ctx, maskID)
+	found, err := s.getAgentMask(ctx, maskID)
 	if errors.Is(err, db.ErrNotFound) {
-		return db.AgentMask{}, false, nil
+		return db.AgentMask{}, false, false, nil
 	}
 	if err != nil {
-		return db.AgentMask{}, false, err
+		return db.AgentMask{}, false, false, err
 	}
-	return mask, true, nil
+	return found, true, false, nil
 }
 
-// sessionAllowedPlugins 返回指定会话通过生效人格面具授权的受控插件 ID 列表（排序去重）。
-// 任何存储读取失败均返回 ok=false（fail-closed）；未归属发现、Guest、Inbox、无面具或面具已删返回 nil, true。
-func (s *Service) sessionAllowedPlugins(ctx context.Context, machineID, sessionID string) (maskID string, plugins []string, ok bool) {
-	return s.sessionAllowedPluginsFor(ctx, machineID, sessionID, true)
-}
-
-func (s *Service) sessionAllowedPluginsFor(ctx context.Context, machineID, sessionID string, assistant bool) (maskID string, plugins []string, ok bool) {
-	mask, hasMask, err := s.effectiveSessionMaskCheckedFor(ctx, machineID, sessionID, assistant)
+// sessionExtensionAssemblyFor 裁决指定会话的统一平等插件装配策略：
+//   - 佩戴有效面具的会话（主会话与普通 Agent 彻底同构）：仅装配 mask.Plugins 中显式声明的插件（allowAll=false）；
+//   - 冒充主会话或助手会话的非助手调用方：一律零插件（allowAll=false, plugins=nil）；
+//   - 未佩戴面具的会话：若实例已配置面具（len(masks) > 0），默认不装配任何插件（与 skills 100% 对称）；
+//     仅零面具实例（len(masks) == 0）平滑降级（allowAll=true）；
+//   - 任何存储读取故障均返回 ok=false（fail-closed）。
+func (s *Service) sessionExtensionAssemblyFor(ctx context.Context, machineID, sessionID string, assistant bool) (maskID string, allowAll bool, plugins []string, ok bool) {
+	mask, hasMask, spoofed, err := s.effectiveSessionMaskResolvedFor(ctx, machineID, sessionID, assistant)
 	if err != nil {
-		s.logf("agent masks: fail-closed plugin gate for %s/%s: %v", machineID, short(sessionID), err)
-		return "", nil, false
+		s.logf("agent masks: fail-closed extension assembly for %s/%s: %v", machineID, short(sessionID), err)
+		return "", false, nil, false
 	}
-	if !hasMask || len(mask.Plugins) == 0 {
-		return mask.ID, nil, true
+	if spoofed {
+		return "", false, nil, true
 	}
-	out := make([]string, 0, len(mask.Plugins))
-	for _, id := range mask.Plugins {
-		id = strings.TrimSpace(id)
-		if id != "" {
-			out = append(out, id)
+	if hasMask {
+		if len(mask.Plugins) == 0 {
+			return mask.ID, false, nil, true
 		}
+		out := make([]string, 0, len(mask.Plugins))
+		for _, id := range mask.Plugins {
+			id = strings.TrimSpace(id)
+			if id != "" {
+				out = append(out, id)
+			}
+		}
+		slices.Sort(out)
+		out = slices.Compact(out)
+		return mask.ID, false, out, true
 	}
-	slices.Sort(out)
-	out = slices.Compact(out)
-	return mask.ID, out, true
+	masks, err := s.listAgentMasks(ctx)
+	if err != nil {
+		s.logf("agent masks: fail-closed mask inventory check for %s/%s: %v", machineID, short(sessionID), err)
+		return "", false, nil, false
+	}
+	if len(masks) == 0 {
+		// 零面具实例平滑降级兼容：未配置任何人面具时已启用扩展照常可用。
+		return "", true, nil, true
+	}
+	return "", false, nil, true
 }
 
 // assistantSessionMaskContext 为已存在的助手会话解析并缓存当前应下发的 <agent_mask> 上下文块：

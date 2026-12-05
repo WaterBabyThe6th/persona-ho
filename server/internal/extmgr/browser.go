@@ -189,10 +189,6 @@ func (h *Manager) browserTools() []proto.Tool {
 	return []proto.Tool{mcpTool("browser_run"), mcpTool("browser_look"), mcpTool("browser_fetch_download")}
 }
 
-func isBrowserTool(name string) bool {
-	return name == "browser_run" || name == "browser_look" || name == "browser_fetch_download"
-}
-
 // Browser scripts and snapshots share the conversation's task space in ego.
 func (h *Manager) callBrowserTool(ctx context.Context, callerMachine, sessionID, name string, args json.RawMessage) proto.ToolResult {
 	if name == "browser_fetch_download" {

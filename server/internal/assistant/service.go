@@ -179,14 +179,14 @@ type Service struct {
 	maxDepth int
 	// mcpChanges wakes tool discovery when task membership or leader rights change.
 	mcpChanges mcpToolChanges
-	// releaseReceipts 对重启后自动巡检上来的发布终态回执做幂等去重（release_receipt.go）。
-	releaseReceipts releaseReceiptBook
+	// extensionNotices 对扩展异步通知/回执做幂等去重（extension_notice.go）。
+	extensionNotices extensionNoticeBook
 	// toolNodeWait overrides default per-method tool node timeouts in tests (tool_node_wait.go).
 	toolNodeWait map[string]time.Duration
 	// ext is the extensions' tools in this process (extensions.go SetExtensions); nil: none (tests).
 	ext ExtensionTools
-	// pluginGate 查询扩展工具是否受面具插件白名单（MaskGated）保护（extensions.go SetExtensions）。
-	pluginGate maskGatedExtensionTools
+	// extOwner 统一查询任意扩展工具的所属插件 ID（extensions.go SetExtensions）。
+	extOwner extensionToolOwner
 	// trackKindsExt supplies declarative domain-space kinds from enabled extensions.
 	trackKindsExt domainTrackKinds
 	// extOwners keeps the extensions the user marked as their own for the profile (extension_trust.go).

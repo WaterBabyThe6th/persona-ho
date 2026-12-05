@@ -126,12 +126,17 @@ func mcpDiscoveryUnchanged(cursor string, decision assistantwire.ToolVisibilityD
 
 func (s *Service) mcpVisibilityCursor(ctx context.Context, machine, session string, assistant bool, base string, decision assistantwire.ToolVisibilityDecision) string {
 	base = s.guardDiscoveryCursor(ctx, machine, session, assistant, base)
-	// 当存在受控插件闸门且请求归属明确会话时，将已授权插件摘要纳入 cursor，确保切换面具后节点缓存即时失效。
-	if s.pluginGate != nil && machine != "" && session != "" {
-		_, allowed, ok := s.sessionAllowedPluginsFor(ctx, machine, session, assistant)
-		if !ok {
+	// 将会话的平等插件装配摘要纳入 cursor，确保增删面具、切换面具或修改 plugins 后节点缓存即时失效。
+	if s.extOwner != nil {
+		_, allowAll, allowed, ok := s.sessionExtensionAssemblyFor(ctx, machine, session, assistant)
+		switch {
+		case !ok:
 			base += ":plugins=err"
-		} else if len(allowed) > 0 {
+		case allowAll:
+			base += ":plugins=all"
+		case len(allowed) == 0:
+			base += ":plugins=none"
+		default:
 			encoded, _ := json.Marshal(allowed)
 			digest := sha256.Sum256(encoded)
 			base += ":plugins=" + hex.EncodeToString(digest[:8])

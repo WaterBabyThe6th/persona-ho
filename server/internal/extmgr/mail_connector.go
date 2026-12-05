@@ -418,11 +418,16 @@ func (h *Manager) MailAttachment(ctx context.Context, req proto.MailAttachmentRe
 }
 
 // offersTool says whether a connector that is ok lists the tool name for this caller: the agents' tools to everyone,
-// the assistant-only ones to an assistant conversation (what AgentTools hands out).
+// the assistant-only ones to an assistant conversation or a session whose agent mask explicitly assembled that plugin.
 func (h *Manager) offersTool(ctx context.Context, name string, assistant bool) bool {
 	is := func(t proto.Tool) bool { return t.Name == name }
-	return slices.ContainsFunc(h.connectors.ToolsFor(ctx, true), is) ||
-		assistant && slices.ContainsFunc(h.connectors.ToolsFor(ctx, false), is)
+	if slices.ContainsFunc(h.connectors.ToolsFor(ctx, true), is) {
+		return true
+	}
+	if assistant || (AssembledPlugin(ctx) != "" && h.connectors.Offers(name) && h.connectorOwnerID(h.connectors.Owner(name)) == AssembledPlugin(ctx)) {
+		return slices.ContainsFunc(h.connectors.ToolsFor(ctx, false), is)
+	}
+	return false
 }
 
 // toolText is a tool result as text, its error as an error (connector.ReadTools / Actions return them that way).

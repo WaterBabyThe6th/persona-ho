@@ -1,6 +1,6 @@
 {
   "manifest_name": "Controlled Release",
-  "manifest_description": "Provides mask-gated, owner-approved release workflow tools (preflight checks, integration branch merge, detached deploy, and rollback). Disabled by default and only accessible to sessions bound to an agent mask that grants the release plugin.",
+  "manifest_description": "Provides controlled release workflow tools (preflight checks, integration branch merge, detached deploy, and rollback). Disabled by default, assembled through agent mask plugins like any other extension, with mandatory owner approval for write operations.",
   "manifest_repo_dir_title": "Repository directory",
   "manifest_repo_dir_description": "Absolute path to the local Git repository on the host.",
   "manifest_integration_branch_title": "Integration branch",
@@ -27,5 +27,17 @@
   "manifest_notify_target_push_only": "Owner push notification only",
   "card_merge_summary": "Merge branch {branch} ({head}) into {target}",
   "card_deploy_summary": "Deploy {ref} ({commit}) via detached release runner",
-  "card_rollback_summary": "Rollback release to backup {backup}"
+  "card_rollback_summary": "Rollback release to backup {backup}",
+  "receipt_title_succeeded": "Release succeeded",
+  "receipt_title_rolled_back": "Release rolled back",
+  "receipt_title_failed": "Release failed",
+  "receipt_body_succeeded": "Job {job} ({action}) finished successfully on {ref} ({commit}). Target version: {version}.",
+  "receipt_body_rolled_back": "Job {job} ({action}) rolled back to backup {backup}. Reason: {detail}",
+  "receipt_body_failed": "Job {job} ({action}) failed on {ref} ({commit}): {detail}",
+  "receipt_handoff_header": "[Release receipt] Job {job} ({action}) finished with status: {status}",
+  "receipt_handoff_ref": "- Ref / Commit: {ref} ({commit})",
+  "receipt_handoff_version": "- Version: {prev} -> {target}",
+  "receipt_handoff_backup": "- Backup ID: {backup}",
+  "receipt_handoff_error": "- Error: {detail}",
+  "receipt_handoff_log": "- Log file: {log}"
 }

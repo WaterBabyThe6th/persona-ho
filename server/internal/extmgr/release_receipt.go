@@ -1,12 +1,15 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -110,7 +113,7 @@ func (h *Manager) scanReleaseReceipts(ctx context.Context) bool {
 			h.logf("release job %s reconciled as failed (orphaned)", job.JobID)
 		}
 
-		// 2. 终态且尚未回写 notified_at：向 assistant 投递幂等回执。
+		// 2. 终态且尚未回写 notified_at：在发布扩展自身渲染领域文案，经通用 assistant.extension_notice 原语投递。
 		if job.NotifiedAt != "" {
 			continue
 		}
@@ -118,27 +121,26 @@ func (h *Manager) scanReleaseReceipts(ctx context.Context) bool {
 			hasActive = true
 			continue
 		}
-		params := assistantwire.ReleaseReceiptParams{
-			JobID:           assistantwire.ReleaseJobID(job.JobID),
-			Action:          assistantwire.ReleaseAction(job.Action),
-			Status:          assistantwire.ReleaseJobStatus(job.Status),
-			Ref:             job.Ref,
-			Commit:          job.Commit,
-			PreviousVersion: job.PreviousVersion,
-			TargetVersion:   job.TargetVersion,
-			BackupID:        assistantwire.ReleaseBackupID(job.BackupID),
-			Failure:         assistantwire.ReleaseFailure(job.Error),
-			LogFile:         job.LogFile,
-			OriginMachine:   wireids.MachineID(job.OriginMachine),
-			OriginSession:   wireids.SessionID(job.OriginSession),
-			NotifyTarget:    assistantwire.ReleaseNotifyTarget(cfg.NotifyTarget),
-			FinishedAt:      job.FinishedAt,
+		logFile := job.LogFile
+		if logFile == "" {
+			logFile = filepath.Join(releaseJobsDir(cfg.StateDir), job.JobID+".log")
 		}
-		if params.LogFile == "" {
-			params.LogFile = filepath.Join(releaseJobsDir(cfg.StateDir), job.JobID+".log")
+		lang := h.userLang()
+		title, body, level := formatReleaseNoticePush(lang, job)
+		summary := formatReleaseNoticeSummary(lang, job, logFile)
+		params := assistantwire.ExtensionNoticeParams{
+			ExtensionID:   assistantwire.ExtensionNoticeID(releaseExtensionID),
+			DedupKey:      assistantwire.ExtensionDedupKey(job.JobID),
+			TargetMachine: wireids.MachineID(job.OriginMachine),
+			TargetSession: wireids.SessionID(job.OriginSession),
+			NotifyTarget:  assistantwire.ExtensionNotifyTarget(cfg.NotifyTarget),
+			Title:         title,
+			Body:          body,
+			PushLevel:     assistantwire.ExtensionNoticeLevel(level),
+			Summary:       summary,
 		}
 		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		res, err := buswire.Call(cctx, assistantCaller(h.callAssistant), assistantwire.ReleaseReceiptMethod, params)
+		res, err := buswire.Call(cctx, assistantCaller(h.callAssistant), assistantwire.ExtensionNoticeMethod, params)
 		cancel()
 		if err != nil {
 			h.logf("release receipt deliver %s: %v", job.JobID, err)
@@ -156,4 +158,76 @@ func (h *Manager) scanReleaseReceipts(ctx context.Context) bool {
 		}
 	}
 	return hasActive
+}
+
+func formatReleaseNoticePush(lang i18n.Lang, job releaseJobState) (title, body, level string) {
+	shortCommit := job.Commit
+	if len(shortCommit) > 12 {
+		shortCommit = shortCommit[:12]
+	}
+	args := i18n.Args{
+		"job":     job.JobID,
+		"action":  cmp.Or(job.Action, "deploy"),
+		"ref":     cmp.Or(job.Ref, "-"),
+		"commit":  cmp.Or(shortCommit, "-"),
+		"version": cmp.Or(job.TargetVersion, job.PreviousVersion, "-"),
+		"backup":  cmp.Or(job.BackupID, "-"),
+		"detail":  cmp.Or(job.Error, "-"),
+	}
+	switch job.Status {
+	case releaseStatusSucceeded:
+		return i18n.T(lang, "hub-release_extension.receipt_title_succeeded"),
+			i18n.T(lang, "hub-release_extension.receipt_body_succeeded", args),
+			""
+	case releaseStatusRolledBack:
+		return i18n.T(lang, "hub-release_extension.receipt_title_rolled_back"),
+			i18n.T(lang, "hub-release_extension.receipt_body_rolled_back", args),
+			assistantwire.LevelP0
+	default:
+		return i18n.T(lang, "hub-release_extension.receipt_title_failed"),
+			i18n.T(lang, "hub-release_extension.receipt_body_failed", args),
+			assistantwire.LevelP0
+	}
+}
+
+func formatReleaseNoticeSummary(lang i18n.Lang, job releaseJobState, logFile string) string {
+	shortCommit := job.Commit
+	if len(shortCommit) > 12 {
+		shortCommit = shortCommit[:12]
+	}
+	lines := []string{
+		i18n.T(lang, "hub-release_extension.receipt_handoff_header", i18n.Args{
+			"job":    job.JobID,
+			"action": cmp.Or(job.Action, "deploy"),
+			"status": job.Status,
+		}),
+	}
+	if job.Ref != "" || shortCommit != "" {
+		lines = append(lines, i18n.T(lang, "hub-release_extension.receipt_handoff_ref", i18n.Args{
+			"ref":    cmp.Or(job.Ref, "-"),
+			"commit": cmp.Or(shortCommit, "-"),
+		}))
+	}
+	if job.PreviousVersion != "" || job.TargetVersion != "" {
+		lines = append(lines, i18n.T(lang, "hub-release_extension.receipt_handoff_version", i18n.Args{
+			"prev":   cmp.Or(job.PreviousVersion, "-"),
+			"target": cmp.Or(job.TargetVersion, "-"),
+		}))
+	}
+	if job.BackupID != "" {
+		lines = append(lines, i18n.T(lang, "hub-release_extension.receipt_handoff_backup", i18n.Args{
+			"backup": job.BackupID,
+		}))
+	}
+	if job.Error != "" {
+		lines = append(lines, i18n.T(lang, "hub-release_extension.receipt_handoff_error", i18n.Args{
+			"detail": job.Error,
+		}))
+	}
+	if logFile != "" {
+		lines = append(lines, i18n.T(lang, "hub-release_extension.receipt_handoff_log", i18n.Args{
+			"log": logFile,
+		}))
+	}
+	return strings.Join(lines, "\n")
 }

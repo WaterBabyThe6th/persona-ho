@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"path"
 	"path/filepath"
@@ -15,6 +16,25 @@ import (
 // within the task workspace). It fails closed on any unparseable syntax, command substitution,
 // output redirection, inline environment override, mutating subcommand, dangerous flag, or credential path.
 func readonlyTaskSafeBash(raw json.RawMessage, cwd string) bool {
+	return readonlyTaskSafeBashWith(raw, cwd, nil)
+}
+
+// readonlyTaskSafeBashFor 在静态平台通用只读白名单之上，按 extmgr.ToolAccess 与当前会话的面具装配动态判定扩展只读 CLI 命令，
+// 平台层零插件名硬编码。
+func (s *Service) readonlyTaskSafeBashFor(ctx context.Context, machine, session string, raw json.RawMessage, cwd string) bool {
+	return readonlyTaskSafeBashWith(raw, cwd, func(toolName string) bool {
+		if s == nil || s.ext == nil || toolName == "" {
+			return false
+		}
+		known, ro := s.ext.ToolAccess(toolName)
+		if !known || !ro {
+			return false
+		}
+		return s.isExtensionToolAssembled(ctx, machine, session, false, toolName)
+	})
+}
+
+func readonlyTaskSafeBashWith(raw json.RawMessage, cwd string, allowExtReadOnly func(toolName string) bool) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -46,7 +66,7 @@ func readonlyTaskSafeBash(raw json.RawMessage, cwd string) bool {
 		if shellcmd.CommandIndex(seg.Words, map[string]string{}) != 0 {
 			return false
 		}
-		if !safeReadonlySegment(seg.Words, cwd) {
+		if !safeReadonlySegment(seg.Words, cwd, allowExtReadOnly) {
 			return false
 		}
 	}
@@ -127,7 +147,7 @@ func matchesLongFlagPrefix(flag, blocked string, minLen int) bool {
 	return len(flag) >= minLen && strings.HasPrefix(blocked, flag)
 }
 
-func safeReadonlySegment(words []string, cwd string) bool {
+func safeReadonlySegment(words []string, cwd string, allowExtReadOnly func(toolName string) bool) bool {
 	switch words[0] {
 	case "git":
 		return safeReadonlyGit(words[1:], cwd)
@@ -163,14 +183,15 @@ func safeReadonlySegment(words []string, cwd string) bool {
 		}
 		return true
 	case "persona":
-		return safeReadonlyPersonaCLI(words[1:], cwd)
+		return safeReadonlyPersonaCLI(words[1:], cwd, allowExtReadOnly)
 	case "personad", "persona-node":
-		return safeReadonlyPersonadCLI(words[1:], cwd)
+		return safeReadonlyPersonadCLI(words[1:], cwd, allowExtReadOnly)
 	default:
 		return false
 	}
 }
 
+// readonlyPersonaTools 仅包含平台通用控制面的只读工具（零具体业务插件硬编码）。
 var readonlyPersonaTools = map[string]bool{
 	"report_to_supervisor": true,
 	"todo_decisions":       true,
@@ -190,8 +211,6 @@ var readonlyPersonaTools = map[string]bool{
 	"a2a_get":              true,
 	"a2a_read":             true,
 	"a2a_report":           true,
-	"release_status":       true,
-	"release_preflight":    true,
 	"resource_status":      true,
 	"resource_get":         true,
 	"task_list":            true,
@@ -209,12 +228,12 @@ var readonlyPersonaTools = map[string]bool{
 	"rulebook_read":        true,
 }
 
+// readonlyPersonaGroupActions 仅包含平台通用控制面分组的只读子命令（零具体业务插件硬编码）。
 var readonlyPersonaGroupActions = map[string]map[string]bool{
 	"todo":     {"decisions": true, "list": true, "get": true},
 	"agent":    {"masks": true, "list": true, "read": true},
 	"kb":       {"search": true, "get": true, "list": true, "agent-search": true, "agent-read": true, "folder-search": true, "folder-read": true},
 	"a2a":      {"sessions": true, "get": true, "read": true, "report": true},
-	"release":  {"status": true, "preflight": true},
 	"resource": {"status": true, "get": true},
 	"task":     {"list": true, "get": true, "scope": true, "gates": true, "links": true, "decisions": true},
 	"repo":     {"list": true, "get": true},
@@ -324,7 +343,14 @@ func stripReadonlyPersonaGlobalFlags(args []string) ([]string, bool) {
 	return pos, true
 }
 
-func safeReadonlyPersonaCLI(args []string, cwd string) bool {
+func isReadonlyPersonaTool(name string, allowExtReadOnly func(toolName string) bool) bool {
+	if readonlyPersonaTools[name] {
+		return true
+	}
+	return allowExtReadOnly != nil && allowExtReadOnly(name)
+}
+
+func safeReadonlyPersonaCLI(args []string, cwd string, allowExtReadOnly func(toolName string) bool) bool {
 	// 同时校验原始参数与全局标志剥离后的参数，彻底封堵任何解析器失同步。
 	if !safeReadonlyPersonaArgs(args, cwd) {
 		return false
@@ -351,18 +377,18 @@ func safeReadonlyPersonaCLI(args []string, cwd string) bool {
 		if len(pos) >= 3 && (pos[2] == "--help" || pos[2] == "-h") {
 			return true
 		}
-		return readonlyPersonaTools[pos[1]]
+		return isReadonlyPersonaTool(pos[1], allowExtReadOnly)
 	case "tool":
-		return safeReadonlyPersonadCLI(pos, cwd)
+		return safeReadonlyPersonadCLI(pos, cwd, allowExtReadOnly)
 	}
-	if readonlyPersonaTools[pos[0]] {
+	if isReadonlyPersonaTool(pos[0], allowExtReadOnly) {
 		return true
 	}
-	// 单参数仅当属于已知安全分组且不含 `_`（避免误放行如 `persona release_deploy` 的精确写工具名）时视为分组帮助。
+	// 单参数仅当属于已知平台安全分组且不含 `_`（避免误放行如 `persona <plugin>_<write>` 的精确写工具名）时视为分组帮助。
 	if len(pos) == 1 {
 		return !strings.Contains(pos[0], "_") && readonlyPersonaGroupActions[first] != nil
 	}
-	// `-h` / `--help` 在 unified.go 中永不执行工具；`help` 仅对已知安全分组作为分组帮助放行。
+	// `-h` / `--help` 在 unified.go 中永不执行工具；`help` 仅对已知平台安全分组作为分组帮助放行。
 	if pos[1] == "-h" || pos[1] == "--help" {
 		return true
 	}
@@ -373,16 +399,23 @@ func safeReadonlyPersonaCLI(args []string, cwd string) bool {
 		return true
 	}
 	action := strings.ReplaceAll(strings.ToLower(pos[1]), "_", "-")
-	return readonlyPersonaGroupActions[first][action]
+	if readonlyPersonaGroupActions[first][action] {
+		return true
+	}
+	if allowExtReadOnly != nil && !strings.Contains(pos[0], "_") {
+		candidate := strings.ReplaceAll(first, "-", "_") + "_" + strings.ReplaceAll(action, "-", "_")
+		return allowExtReadOnly(candidate)
+	}
+	return false
 }
 
-func safeReadonlyPersonadCLI(args []string, cwd string) bool {
+func safeReadonlyPersonadCLI(args []string, cwd string, allowExtReadOnly func(toolName string) bool) bool {
 	if len(args) == 0 {
 		return false
 	}
 	switch args[0] {
 	case "cli":
-		return safeReadonlyPersonaCLI(args[1:], cwd)
+		return safeReadonlyPersonaCLI(args[1:], cwd, allowExtReadOnly)
 	case "tool":
 		if len(args) < 2 {
 			return false
@@ -393,7 +426,7 @@ func safeReadonlyPersonadCLI(args []string, cwd string) bool {
 		if !safeReadonlyPersonaArgs(args[2:], cwd) {
 			return false
 		}
-		return readonlyPersonaTools[args[1]]
+		return isReadonlyPersonaTool(args[1], allowExtReadOnly)
 	default:
 		return false
 	}

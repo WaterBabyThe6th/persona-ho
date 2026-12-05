@@ -56,11 +56,8 @@ type Manifest struct {
 	Secrets       []SecretSpec    `json:"secrets,omitempty"`
 	SetupGuide    *SetupGuideSpec `json:"setup_guide,omitempty"`
 	// The program checks a change of its settings or secrets before the hub saves it (settings.check).
-	SettingsCheck bool `json:"settings_check,omitempty"`
-	// When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
-	// agent mask explicitly grants this extension id in plugins.
-	MaskGated   bool         `json:"mask_gated,omitempty"`
-	Permissions *Permissions `json:"permissions,omitempty"`
+	SettingsCheck bool         `json:"settings_check,omitempty"`
+	Permissions   *Permissions `json:"permissions,omitempty"`
 	// Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
 	// "Command-line programs (tools)", #4507). Installing them is a permission. Hubs before them refuse the manifest.
 	Tools []ToolSpec `json:"tools,omitempty"`

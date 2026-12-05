@@ -1,6 +1,6 @@
 {
   "manifest_name": "受控上线发布",
-  "manifest_description": "提供按人格面具权限隔离、强制 Owner 确认的上线发布工具（只读预检、合入集成分支、独立进程树部署与回滚）。默认关闭，且仅对绑定了含 release 插件面具的会话可见与可调用。",
+  "manifest_description": "提供受控上线发布工具（只读预检、合入集成分支、独立进程树部署与回滚）。默认关闭，在人格面具中装配 release 插件即可使用，写操作强制经 Owner 确认。",
   "manifest_repo_dir_title": "仓库目录",
   "manifest_repo_dir_description": "宿主机本地 Git 仓库的绝对路径。",
   "manifest_integration_branch_title": "集成分支",
@@ -27,5 +27,17 @@
   "manifest_notify_target_push_only": "仅发送 Owner 推送通知",
   "card_merge_summary": "将分支 {branch}（{head}）合入 {target}",
   "card_deploy_summary": "通过独立进程树发布 {ref}（{commit}）",
-  "card_rollback_summary": "将线上版本回滚到备份 {backup}"
+  "card_rollback_summary": "将线上版本回滚到备份 {backup}",
+  "receipt_title_succeeded": "上线发布成功",
+  "receipt_title_rolled_back": "上线发布已回滚",
+  "receipt_title_failed": "上线发布失败",
+  "receipt_body_succeeded": "作业 {job}（{action}）已成功完成：{ref}（{commit}），目标版本：{version}。",
+  "receipt_body_rolled_back": "作业 {job}（{action}）已回滚至备份 {backup}。详情：{detail}",
+  "receipt_body_failed": "作业 {job}（{action}）执行失败（{ref} / {commit}）：{detail}",
+  "receipt_handoff_header": "[上线发布回执] 作业 {job}（{action}）已结束，最终状态：{status}",
+  "receipt_handoff_ref": "- 分支 / 提交：{ref}（{commit}）",
+  "receipt_handoff_version": "- 版本变更：{prev} -> {target}",
+  "receipt_handoff_backup": "- 备份 ID：{backup}",
+  "receipt_handoff_error": "- 异常信息：{detail}",
+  "receipt_handoff_log": "- 独立日志：{log}"
 }

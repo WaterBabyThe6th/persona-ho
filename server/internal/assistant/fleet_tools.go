@@ -139,8 +139,8 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 	}
 	resolvedGuest := guestHint
 	defer func() {
-		// 闸门 1（列举过滤）：任何受 MaskGated 保护的扩展工具仅对绑定含该插件面具的会话（或已获手机授权的 Operator）可见。
-		result = s.filterMaskGatedTools(ctx, machine, session, assistant, isOperatorCaller(ctx), result)
+		// 统一平等的插件装配过滤：所有扩展工具统一按 ToolOwner 与会话生效面具 plugins 装配（Guest/Inbox/Operator 维持各自独立边界）。
+		result = s.filterAssembledExtensionTools(ctx, machine, session, assistant, isOperatorCaller(ctx), resolvedGuest, result)
 		result = localizedMCPTools(visibility.Filter(result, compat.MCPToolIdentity), s.toolLanguage(ctx))
 		// 能力协商收口：新能力节点默认 auto 模式下，Coding Agent 的 Persona MCP 归零、主会话仅留 3 项核心交互工具；
 		// cli.catalog、Guest、Codex 只读沙箱、无 Shell 远程运行时与旧节点均保持平滑兼容。
@@ -213,6 +213,14 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
 		}
 		if !assistant {
+			if s.ext != nil && s.extOwner != nil {
+				// 当普通 Agent 佩戴了显式装配插件的面具时，将其装配的扩展（含默认非 ForAgents 的连接器与内置扩展如 github/cua/ego）平等纳入候选集，
+				// 随后由 defer 中的 filterAssembledExtensionTools 严格按 extID ∈ mask.Plugins 精确过滤；零面具降级保持既有默认边界。
+				if _, allowAll, allowed, ok := s.sessionExtensionAssemblyFor(ctx, machine, session, assistant); ok && !allowAll && len(allowed) > 0 {
+					_, assistantOnly := s.ext.AgentTools(i18n.With(ctx, s.lang(ctx)), true)
+					tools = append(tools, assistantOnly...)
+				}
+			}
 			if s.agentKnowledgeAllowed(ctx, machine, session) {
 				tools = append(tools, toolsNamed(agentKnowledgeToolNames)...)
 			}
@@ -313,11 +321,16 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.agentKnowledgeCall(ctx, name, args)
 	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
-		// 闸门 2（调用前硬拦截）：受 MaskGated 保护的工具必须经面具插件白名单鉴权通过（含 assistant 交叉校验）或已获手机授权的 Operator 方可进入 extmgr。
-		if callerMaskID, res, refused := s.pluginGateRefusal(ctx, machine, session, origin, assistant, isOperatorCaller(ctx), name); refused {
+		// 统一平等的插件调用前装配校验：所有扩展工具按 ToolOwner 校验是否已装配到当前会话（含 assistant 交叉校验与 fail-closed）。
+		if callerMaskID, assembledExtID, res, refused := s.extensionAssemblyRefusal(ctx, machine, session, origin, assistant, isOperatorCaller(ctx), name); refused {
 			return res
-		} else if callerMaskID != "" {
-			ctx = extmgr.WithCallerMaskID(ctx, callerMaskID)
+		} else {
+			if callerMaskID != "" {
+				ctx = extmgr.WithCallerMaskID(ctx, callerMaskID)
+			}
+			if assembledExtID != "" {
+				ctx = extmgr.WithAssembledPlugin(ctx, assembledExtID)
+			}
 		}
 		if s.ext.ConnectorTool(name) { // a connector is told where the call comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
@@ -524,12 +537,18 @@ func (s *Service) mailAttachment(ctx context.Context, machine string, req proto.
 	if err := s.toolVisibilityRefusal(ctx, machine, req.SessionID, saveAttachmentTool); err != nil {
 		return proto.MailAttachment{}, err
 	}
-	if req.Assistant && !s.assistantCaller(ctx, machine, req.SessionID) {
+	if req.Assistant && !isOperatorCaller(ctx) && !s.assistantCaller(ctx, machine, req.SessionID) {
 		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"))
 	}
 	res, refused := s.guestRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Guest)
 	if !refused {
 		res, refused = s.meetingRefuses(ctx, machine, req.SessionID, saveAttachmentTool, req.Assistant)
+	}
+	if !refused {
+		var assembledExtID string
+		if _, assembledExtID, res, refused = s.extensionAssemblyRefusal(ctx, machine, req.SessionID, "", req.Assistant, isOperatorCaller(ctx), saveAttachmentTool); !refused && assembledExtID != "" {
+			ctx = extmgr.WithAssembledPlugin(ctx, assembledExtID)
+		}
 	}
 	if refused {
 		var why strings.Builder
@@ -623,94 +642,128 @@ func (s *Service) toolLanguage(ctx context.Context) string {
 	return string(s.lang(ctx))
 }
 
-// toolPluginGate 查询扩展工具是否受面具插件白名单（MaskGated）保护。
-func (s *Service) toolPluginGate(name string) (string, bool) {
-	if s.pluginGate == nil || name == "" {
+// toolOwner 查询扩展工具所属的插件/扩展 ID（所有插件平等，零特例）。
+func (s *Service) toolOwner(name string) (string, bool) {
+	if s.extOwner == nil || name == "" {
 		return "", false
 	}
-	return s.pluginGate.ToolPluginGate(name)
+	return s.extOwner.ToolOwner(name)
 }
 
-// filterMaskGatedTools 在工具列举返回前实施闸门 1 过滤：
-// 任何声明 MaskGated 的扩展工具仅对绑定了包含该插件 ID 面具的会话（且通过 assistant 交叉校验）或已获手机授权的 Operator 可见；
-// 未归属发现、Guest、Inbox、无面具或 DB 故障时一律 fail-closed 剔除。
-func (s *Service) filterMaskGatedTools(ctx context.Context, machine, session string, assistant, operator bool, tools []proto.Tool) []proto.Tool {
-	if s.pluginGate == nil || len(tools) == 0 {
+// isExtensionToolAssembled 判断某个扩展工具是否已平等装配到指定会话（用于只读动态放行等场景）。
+func (s *Service) isExtensionToolAssembled(ctx context.Context, machine, session string, assistant bool, name string) bool {
+	extID, owned := s.toolOwner(name)
+	if !owned {
+		return false
+	}
+	_, allowAll, allowed, ok := s.sessionExtensionAssemblyFor(ctx, machine, session, assistant)
+	if !ok {
+		return false
+	}
+	return allowAll || slices.Contains(allowed, extID)
+}
+
+// filterAssembledExtensionTools 在工具列举返回前实施统一平等的插件装配过滤：
+//   - 非扩展工具（平台控制面）原样保留；
+//   - Operator（经手机单次授权的宿主机人类终端）与 Guest（独立白名单）不受面具装配限制；
+//   - Inbox 会话维持只读连接器源边界；
+//   - 佩戴面具的会话（主会话与普通 Agent 同构）仅保留 extensionID ∈ mask.Plugins 的扩展工具；
+//   - 未佩戴面具的会话在有面具实例（len(masks) > 0）下默认不装配任何插件，在零面具实例（len(masks) == 0）下平滑降级。
+func (s *Service) filterAssembledExtensionTools(ctx context.Context, machine, session string, assistant, operator, guest bool, tools []proto.Tool) []proto.Tool {
+	if s.extOwner == nil || len(tools) == 0 || operator || guest {
 		return tools
 	}
-	if operator {
-		return tools
-	}
-	hasGated := false
+	hasExtTool := false
 	for _, t := range tools {
-		if _, gated := s.toolPluginGate(t.Name); gated {
-			hasGated = true
+		if _, owned := s.toolOwner(t.Name); owned {
+			hasExtTool = true
 			break
 		}
 	}
-	if !hasGated {
+	if !hasExtTool {
 		return tools
 	}
-	var allowed []string
-	var ok bool
-	if machine != "" && session != "" {
-		_, allowed, ok = s.sessionAllowedPluginsFor(ctx, machine, session, assistant)
+	if session != "" && s.isInboxModelCall(ctx, machine, session, "") {
+		out := make([]proto.Tool, 0, len(tools))
+		for _, t := range tools {
+			if _, owned := s.toolOwner(t.Name); !owned {
+				out = append(out, t)
+				continue
+			}
+			if s.ext != nil && s.ext.ConnectorTool(t.Name) {
+				if known, ro := s.ext.ToolAccess(t.Name); known && ro {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	}
+	_, allowAll, allowed, ok := s.sessionExtensionAssemblyFor(ctx, machine, session, assistant)
+	if ok && allowAll {
+		return tools
 	}
 	out := make([]proto.Tool, 0, len(tools))
 	for _, t := range tools {
-		pluginID, gated := s.toolPluginGate(t.Name)
-		if !gated {
+		extID, owned := s.toolOwner(t.Name)
+		if !owned {
 			out = append(out, t)
 			continue
 		}
-		if ok && slices.Contains(allowed, pluginID) {
+		if ok && slices.Contains(allowed, extID) {
 			out = append(out, t)
 		}
 	}
 	return out
 }
 
-// pluginGateRefusal 在工具进入 extmgr.CallTool 前实施闸门 2 硬拦截（Fail-Closed）并记录审计日志。
-// 校验通过时返回调用方生效面具 ID（用于下游审计落盘）。
-func (s *Service) pluginGateRefusal(ctx context.Context, machine, session, origin string, assistant, operator bool, name string) (string, proto.ToolResult, bool) {
-	pluginID, gated := s.toolPluginGate(name)
-	if !gated {
-		return "", proto.ToolResult{}, false
+// extensionAssemblyRefusal 在工具进入 extmgr.CallTool 前实施统一平等的插件装配校验（Fail-Closed）并记录审计日志。
+// 校验通过时返回调用方生效面具 ID（Operator 返回 "operator"，零面具平滑降级返回 ""）以及显式装配放行的扩展 ID
+// （用于 extmgr.WithAssembledPlugin 放行普通 Agent 显式装配的任意扩展；零面具降级与 Guest/Inbox 返回 ""）。
+func (s *Service) extensionAssemblyRefusal(ctx context.Context, machine, session, origin string, assistant, operator bool, name string) (string, string, proto.ToolResult, bool) {
+	extID, owned := s.toolOwner(name)
+	if !owned {
+		return "", "", proto.ToolResult{}, false
 	}
 	if operator {
-		// 已通过手机 DecisionIrreversible 确认卡授权的宿主机人类终端 Operator 允许进入 extmgr，
-		// 其不可逆写操作（release_merge_dev/deploy/rollback）仍在 extmgr 强制弹单次 Owner 确认卡。
-		return "operator", proto.ToolResult{}, false
+		// 已通过手机 DecisionIrreversible 确认卡授权的宿主机人类终端 Operator 直接操作控制面与已启用扩展，
+		// 高危不可逆写操作仍由各扩展/平台通过通用 DecisionIrreversible 确认卡拦截。
+		return "operator", extID, proto.ToolResult{}, false
 	}
-	if origin == OriginInbox {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s origin=%s tool=%s plugin=%s reason=inbox",
-			machine, short(session), origin, name, pluginID)
-		return "", proto.TextResult("unknown tool "+name, true), true
-	}
-	if strings.TrimSpace(machine) == "" || strings.TrimSpace(session) == "" {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=unattributed",
-			machine, short(session), name, pluginID)
-		return "", proto.TextResult("unknown tool "+name, true), true
-	}
-	if _, guest, err := s.guestOf(ctx, machine, session); err != nil {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=guest_lookup_error err=%v",
-			machine, short(session), name, pluginID, err)
-		return "", proto.TextResult("tool unavailable for the moment: "+name, true), true
+	if allowedGuest, guest, err := s.guestOf(ctx, machine, session); err != nil {
+		s.logf("mcp call denied by extension assembly: machine=%s session=%s tool=%s plugin=%s reason=guest_lookup_error err=%v",
+			machine, short(session), name, extID, err)
+		return "", "", proto.TextResult("tool unavailable for the moment: "+name, true), true
 	} else if guest {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=guest",
-			machine, short(session), name, pluginID)
-		return "", proto.TextResult("unknown tool "+name, true), true
+		if slices.Contains(allowedGuest, name) {
+			return "", "", proto.ToolResult{}, false
+		}
+		s.logf("mcp call denied by extension assembly: machine=%s session=%s tool=%s plugin=%s reason=guest",
+			machine, short(session), name, extID)
+		return "", "", proto.TextResult("unknown tool "+name, true), true
 	}
-	maskID, allowed, ok := s.sessionAllowedPluginsFor(ctx, machine, session, assistant)
+	if origin == OriginInbox || (session != "" && s.isInboxModelCall(ctx, machine, session, origin)) {
+		if s.ext != nil && s.ext.ConnectorTool(name) {
+			if known, ro := s.ext.ToolAccess(name); known && ro {
+				return "", "", proto.ToolResult{}, false
+			}
+		}
+		s.logf("mcp call denied by extension assembly: machine=%s session=%s origin=%s tool=%s plugin=%s reason=inbox",
+			machine, short(session), origin, name, extID)
+		return "", "", proto.TextResult("unknown tool "+name, true), true
+	}
+	maskID, allowAll, allowed, ok := s.sessionExtensionAssemblyFor(ctx, machine, session, assistant)
 	if !ok {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s tool=%s plugin=%s reason=fail_closed",
-			machine, short(session), name, pluginID)
-		return "", proto.TextResult("tool unavailable for the moment: "+name, true), true
+		s.logf("mcp call denied by extension assembly: machine=%s session=%s tool=%s plugin=%s reason=fail_closed",
+			machine, short(session), name, extID)
+		return "", "", proto.TextResult("tool unavailable for the moment: "+name, true), true
 	}
-	if !slices.Contains(allowed, pluginID) {
-		s.logf("mcp call denied by mask plugin gate: machine=%s session=%s mask=%q assistant=%v tool=%s plugin=%s reason=plugin_not_granted",
-			machine, short(session), maskID, assistant, name, pluginID)
-		return "", proto.TextResult(fmt.Sprintf("tool %s requires an agent mask with plugin %q", name, pluginID), true), true
+	if allowAll {
+		return "", "", proto.ToolResult{}, false
 	}
-	return maskID, proto.ToolResult{}, false
+	if !slices.Contains(allowed, extID) {
+		s.logf("mcp call denied by extension assembly: machine=%s session=%s mask=%q assistant=%v tool=%s plugin=%s reason=plugin_not_assembled",
+			machine, short(session), maskID, assistant, name, extID)
+		return "", "", proto.TextResult(fmt.Sprintf("tool %s requires an agent mask with plugin %q", name, extID), true), true
+	}
+	return maskID, extID, proto.ToolResult{}, false
 }

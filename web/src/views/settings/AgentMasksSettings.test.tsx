@@ -411,7 +411,7 @@ describe("AgentMasksSettings", () => {
     expect(host.querySelector('[data-testid="agent-mask-main-badge-auditor"]')).toBeNull();
   });
 
-  it("displays mask-gated plugins in the editor and toggles plugin grant", async () => {
+  it("displays all tool-providing plugins equally in the editor and toggles plugin assembly", async () => {
     const requests: { method: string; path: string; body?: unknown }[] = [];
     vi.stubGlobal(
       "fetch",
@@ -425,8 +425,18 @@ describe("AgentMasksSettings", () => {
         if (path === "/api/v1/extensions" && method === "GET") {
           return json({
             extensions: [
-              { id: "release", name: "受控上线发布", enabled: false, mask_gated: true },
-              { id: "ordinary", name: "普通插件", enabled: true, mask_gated: false },
+              { id: "release", name: "受控上线发布", enabled: false, contributes: { release: ["release"] } },
+              { id: "ordinary", name: "普通插件", enabled: true, contributes: { connectors: ["ordinary"] } },
+              { id: "theme-pack", name: "外观主题", enabled: true, contributes: { looks: ["ocean"] } },
+            ],
+          });
+        }
+        if (path === "/api/v1/connectors" && method === "GET") {
+          return json({
+            connectors: [
+              { id: "mail", name: "邮件", enabled: true, config_source: "hub_config", capabilities: ["status", "tools"] },
+              { id: "larksync", name: "飞书同步", enabled: true, config_source: "hub_config", capabilities: ["archive", "inbox"] },
+              { id: "ordinary", name: "普通插件", enabled: true, config_source: "extension", capabilities: ["tools"] },
             ],
           });
         }
@@ -443,21 +453,30 @@ describe("AgentMasksSettings", () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="agent-mask-edit-auditor"]')!.click());
     await flush();
 
-    const gatedBox = document.body.querySelector('[data-testid="agent-mask-gated-plugins"]');
-    expect(gatedBox).not.toBeNull();
-    expect(gatedBox?.textContent).toContain("release");
-    expect(gatedBox?.textContent).not.toContain("ordinary");
+    const pluginsBox = document.body.querySelector('[data-testid="agent-mask-available-plugins"]');
+    expect(pluginsBox).not.toBeNull();
+    expect(pluginsBox?.textContent).toContain("release");
+    expect(pluginsBox?.textContent).toContain("ordinary");
+    expect(pluginsBox?.textContent).toContain("mail");
+    expect(pluginsBox?.textContent).not.toContain("theme-pack");
+    expect(pluginsBox?.textContent).not.toContain("larksync");
 
     const releaseCb = document.body.querySelector<HTMLInputElement>('[data-mask-plugin-checkbox="release"]')!;
+    const mailCb = document.body.querySelector<HTMLInputElement>('[data-mask-plugin-checkbox="mail"]')!;
     expect(releaseCb.checked).toBe(false);
+    expect(mailCb.checked).toBe(false);
     act(() => releaseCb.click());
     await flush();
-    expect(document.body.querySelector<HTMLInputElement>('[data-testid="agent-mask-plugins"]')?.value).toContain("release");
+    act(() => mailCb.click());
+    await flush();
+    const inputVal = document.body.querySelector<HTMLInputElement>('[data-testid="agent-mask-plugins"]')?.value;
+    expect(inputVal).toContain("release");
+    expect(inputVal).toContain("mail");
 
     act(() => document.body.querySelector<HTMLButtonElement>('[data-testid="agent-mask-save"]')!.click());
     await flush();
 
     const put = requests.find((r) => r.method === "PUT" && r.path === "/api/v1/agent-masks/auditor");
-    expect((put?.body as { plugins?: string[] })?.plugins).toEqual(["vuln-scanner", "release"]);
+    expect((put?.body as { plugins?: string[] })?.plugins).toEqual(["vuln-scanner", "release", "mail"]);
   });
 });

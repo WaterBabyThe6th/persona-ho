@@ -237,7 +237,7 @@ func RunUnified(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	routes := buildRouteIndex(cat.Tools)
 	first := normalizeAction(rest[0])
 
-	// 1. 若第一词本身就是精确工具名（如 `persona release_status`）直接执行
+	// 1. 若第一词本身就是精确工具名（如 `persona mail_search`）直接执行
 	for _, t := range cat.Tools {
 		if t.Name == rest[0] {
 			return execUnifiedTool(ctx, t, t.Name, rest[1:], operator, jsonOut, stdin, stdout, stderr, lang)

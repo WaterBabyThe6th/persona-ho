@@ -585,7 +585,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	report := ix.Kind == proto.IxPermission && slices.Contains(compat.MCPToolNames([]string{"report_to_supervisor"}), ix.ToolName)
 	safeReadonlyBash := ix.Kind == proto.IxPermission && ix.ToolName == "Bash" &&
 		!s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) &&
-		readonlyTaskSafeBash(ix.ToolInput, ix.Cwd)
+		s.readonlyTaskSafeBashFor(ctx, ix.MachineID, ix.SessionID, ix.ToolInput, ix.Cwd)
 	if ix.Kind == proto.IxPlan && ix.ToolName == "ExitPlanMode" || report || safeReadonlyBash {
 		if todo, ok := s.taskOf(ctx, ix.MachineID, ix.SessionID); ok {
 			plans, err := s.conversationPlans(ctx, todo.Origin)

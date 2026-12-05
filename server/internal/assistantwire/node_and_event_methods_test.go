@@ -17,9 +17,9 @@ func TestNodeAndEventMethodsWire(t *testing.T) {
 		"assistant.extension_event",
 		`{"extension":"example-monitor","name":"Example Monitor","params":{"key":"disk","title":"Disk almost full","replace":false}}`,
 		`{"delivery":"queued"}`)
-	checkMethodWire[assistantwire.ReleaseReceiptParams, assistantwire.ReleaseReceiptResult](t, assistantwire.ReleaseReceiptMethod,
-		"assistant.release_receipt",
-		`{"job_id":"rel-20261205-01","action":"deploy","status":"succeeded","ref":"dev","commit":"abcdef1234567"}`,
+	checkMethodWire[assistantwire.ExtensionNoticeParams, assistantwire.ExtensionNoticeResult](t, assistantwire.ExtensionNoticeMethod,
+		"assistant.extension_notice",
+		`{"extension_id":"example-ext","dedup_key":"job-20261206-01","title":"Job succeeded","body":"Completed cleanly"}`,
 		`{"delivered":true}`)
 }
 
@@ -29,6 +29,6 @@ func TestNodeAndEventMethodsOptionalFieldsWire(t *testing.T) {
 	checkJSONRoundTrip[assistantwire.CloseoutCheckResponse](t, `{}`)
 	checkJSONRoundTrip[assistantwire.ViewCheckResponse](t, `{}`)
 	checkJSONRoundTrip[assistantwire.ExtensionEvent](t, `{"extension":"example-monitor","name":"Example Monitor","params":null}`)
-	checkJSONRoundTrip[assistantwire.ReleaseReceiptParams](t, `{"job_id":"rel-1","action":"deploy","status":"failed","failure":"health check failed"}`)
-	checkJSONRoundTrip[assistantwire.ReleaseReceiptResult](t, `{}`)
+	checkJSONRoundTrip[assistantwire.ExtensionNoticeParams](t, `{"extension_id":"example-ext","dedup_key":"job-1","title":"Job failed","body":"health check failed","push_level":"p0","summary":"[Notice] job-1 failed"}`)
+	checkJSONRoundTrip[assistantwire.ExtensionNoticeResult](t, `{}`)
 }

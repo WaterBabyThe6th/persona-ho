@@ -19,8 +19,8 @@ import (
 
 // 内置受控上线发布扩展（release）：
 // - 默认关闭（enabled=false），开源中立，零私密路径/主机名硬编码；
-// - 声明 MaskGated=true，仅对绑定了包含 "release" 插件人格面具的会话可见且可调用；
-// - 禁止通过 persona_settings 启停或篡改配置，仅由 Owner 在设置页维护并经 SettingsCheck 强校验。
+// - 与其他扩展完全平等：遵循统一的人格面具 plugins 显式装配规则；
+// - 写操作通过通用 Owner 确认卡（DecisionIrreversible）保护，配置变更经 SettingsCheck 强校验。
 
 const (
 	releaseExtensionID = "release"
@@ -57,21 +57,6 @@ var (
 	releaseBackupIDPattern = lazyre.New(`^backup-[A-Za-z0-9._-]{1,120}$`)
 	releaseJobIDPattern    = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
-
-// isReleaseTool 判断工具名是否属于内置 release 扩展。
-func isReleaseTool(name string) bool {
-	switch name {
-	case toolReleaseStatus, toolReleasePreflight, toolReleaseMergeDev, toolReleaseDeploy, toolReleaseRollback:
-		return true
-	default:
-		return false
-	}
-}
-
-// isReleaseReadOnlyTool 判断发布工具是否为只读工具。
-func isReleaseReadOnlyTool(name string) bool {
-	return name == toolReleaseStatus || name == toolReleasePreflight
-}
 
 // releaseConfig 生成 release 扩展的配置表单 JSON Schema（按固定字段顺序拼接）。
 func releaseConfig(l i18n.Lang) json.RawMessage {
@@ -167,7 +152,6 @@ func releaseManifest(h *Manager) *extension.Manifest {
 		Contributes:     map[string]json.RawMessage{"release": items},
 		Configuration:   releaseConfig(i18n.En),
 		SettingsCheck:   true,
-		MaskGated:       true,
 	}
 }
 

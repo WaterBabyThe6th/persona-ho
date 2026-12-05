@@ -1,6 +1,6 @@
 {
   "manifest_name": "制御リリース",
-  "manifest_description": "マスク権限で分離され、オーナー承認を必須とするリリースツール（事前チェック、統合ブランチへのマージ、独立プロセスツリーでのデプロイとロールバック）を提供します。既定では無効であり、release プラグインを許可するマスクを割り当てたセッションのみ利用できます。",
+  "manifest_description": "制御されたリリースツール（事前チェック、統合ブランチへのマージ、独立プロセスツリーでのデプロイとロールバック）を提供します。既定では無効であり、他の拡張と同様にエージェントマスクのプラグインとして組み込んで利用し、書き込み操作にはオーナー承認が必須です。",
   "manifest_repo_dir_title": "リポジトリディレクトリ",
   "manifest_repo_dir_description": "ホスト上のローカル Git リポジトリの絶対パス。",
   "manifest_integration_branch_title": "統合ブランチ",
@@ -27,5 +27,17 @@
   "manifest_notify_target_push_only": "オーナーへのプッシュ通知のみ",
   "card_merge_summary": "ブランチ {branch}（{head}）を {target} にマージ",
   "card_deploy_summary": "独立プロセスツリーで {ref}（{commit}）をデプロイ",
-  "card_rollback_summary": "バックアップ {backup} にロールバック"
+  "card_rollback_summary": "バックアップ {backup} にロールバック",
+  "receipt_title_succeeded": "リリース完了",
+  "receipt_title_rolled_back": "リリースをロールバックしました",
+  "receipt_title_failed": "リリースに失敗しました",
+  "receipt_body_succeeded": "ジョブ {job}（{action}）が正常に完了しました：{ref}（{commit}）、対象バージョン：{version}。",
+  "receipt_body_rolled_back": "ジョブ {job}（{action}）をバックアップ {backup} にロールバックしました。詳細：{detail}",
+  "receipt_body_failed": "ジョブ {job}（{action}）が失敗しました（{ref} / {commit}）：{detail}",
+  "receipt_handoff_header": "[リリース完了通知] ジョブ {job}（{action}）が終了しました（最終状態：{status}）",
+  "receipt_handoff_ref": "- 対象ブランチ / コミット：{ref}（{commit}）",
+  "receipt_handoff_version": "- バージョン：{prev} -> {target}",
+  "receipt_handoff_backup": "- バックアップ ID：{backup}",
+  "receipt_handoff_error": "- エラー：{detail}",
+  "receipt_handoff_log": "- ログファイル：{log}"
 }

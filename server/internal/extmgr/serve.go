@@ -786,22 +786,22 @@ var errNoAppMethod = errors.New("no such method")
 // ---- the nodes' MCP tools and gated commands that are the extensions' (the assistant's fleet_tools.go asks) ----
 
 // AgentTools are the tools of the connectors that are ok for every agent, and for the assistant's conversations
-// also Cua's, ego's and the connectors' only it gets (in the order the agents always got them).
+// also the built-in extension providers and assistant-only connectors (in the order the agents always got them).
 func (h *Manager) AgentTools(ctx context.Context, assistant bool) (agents, assistantOnly []proto.Tool) {
 	if !h.ready(ctx) {
 		return nil, nil
 	}
 	agents = h.connectors.ToolsFor(ctx, true)
-	agents = append(agents, h.releaseTools()...)
+	for _, p := range builtinToolProviders {
+		if p.agentVisible {
+			agents = append(agents, p.tools(h, ctx)...)
+		}
+	}
 	if assistant {
-		assistantOnly = append(assistantOnly, h.computerTools()...)
-		assistantOnly = append(assistantOnly, h.browserTools()...)
-		assistantOnly = append(assistantOnly, h.cloudTools()...)
-		assistantOnly = append(assistantOnly, h.iphoneTools()...)
-		assistantOnly = append(assistantOnly, h.subscriptionTools()...)
-		assistantOnly = append(assistantOnly, h.orcaBotTools()...)
-		if hp, _ := h.larkImageSource(); hp != nil && connector.StatusOf(ctx, h.connectors.Get(connector.Lark)).State == connector.StateOK {
-			assistantOnly = append(assistantOnly, mcpTool(larkImageTool))
+		for _, p := range builtinToolProviders {
+			if !p.agentVisible {
+				assistantOnly = append(assistantOnly, p.tools(h, ctx)...)
+			}
 		}
 		assistantOnly = append(assistantOnly, h.connectors.ToolsFor(ctx, false)...)
 		// A memory extension's read tools reach the assistant's conversations around the hub's filter (memory_sources.go).
@@ -822,34 +822,32 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 	if !h.ready(ctx) {
 		return proto.ToolResult{}, false
 	}
-	switch {
-	case assistant && h.memoryWithheld(name): // memory_sources.go
+	assembled := AssembledPlugin(ctx)
+	if (assistant || assembled != "") && h.memoryWithheld(name) { // memory_sources.go
 		return memoryWithheldResult(name), true
-	case h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name)):
-		if !assistant {
-			ctx = connector.WithoutOwnerCaller(ctx)
-			if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
-				cc.ConversationID = ""
-				ctx = connector.WithCallContext(ctx, cc)
+	}
+	if h.connectors.Offers(name) {
+		explicitlyAssembled := assembled != "" && h.connectorOwnerID(h.connectors.Owner(name)) == assembled
+		if assistant || h.connectors.ForAgents(name) || explicitlyAssembled {
+			if !assistant {
+				ctx = connector.WithoutOwnerCaller(ctx)
+				if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
+					cc.ConversationID = ""
+					ctx = connector.WithCallContext(ctx, cc)
+				}
 			}
+			return h.callConnector(ctx, asker{machine, session}, name, args), true
 		}
-		return h.callConnector(ctx, asker{machine, session}, name, args), true
-	case isReleaseTool(name):
-		return h.callReleaseTool(ctx, asker{machine, session}, name, args), true
-	case assistant && name == larkImageTool:
-		return h.callLarkImage(ctx, args), true
-	case assistant && isComputerTool(name):
-		return h.callComputerTool(ctx, session, name, args), true
-	case assistant && isBrowserTool(name):
-		return h.callBrowserTool(ctx, machine, session, name, args), true
-	case assistant && isCloudTool(name):
-		return h.callCloudTool(ctx, session, name, args), true
-	case assistant && isIPhoneTool(name):
-		return h.callIPhoneTool(ctx, session, name, args), true
-	case assistant && isSubscriptionTool(name):
-		return h.callSubscriptionTool(ctx, asker{machine, session}, name, args), true
-	case assistant && isOrcaBotTool(name):
-		return h.callOrcaBotTool(ctx, name, args), true
+	}
+	for _, p := range builtinToolProviders {
+		extID, ok := p.matchOwner(h, name)
+		if !ok {
+			continue
+		}
+		if !assistant && !p.agentVisible && (assembled == "" || assembled != extID) {
+			continue
+		}
+		return p.call(h, ctx, machine, session, name, args), true
 	}
 	return proto.ToolResult{}, false
 }
@@ -859,26 +857,10 @@ func (h *Manager) ConnectorTool(name string) bool {
 	return h.connectors != nil && h.connectors.Offers(name)
 }
 
-// ToolPluginGate 判断扩展工具 name 是否受人格面具插件白名单（Manifest.MaskGated）保护。
-// 受保护时返回所属插件 ID 与 true；普通工具返回 "", false，保持 100% 向后兼容。
-func (h *Manager) ToolPluginGate(name string) (string, bool) {
-	if h == nil || name == "" {
-		return "", false
-	}
-	if isReleaseTool(name) {
-		return releaseExtensionID, true
-	}
-	if h.connectors != nil && h.connectors.Offers(name) {
-		if c := h.connectors.Owner(name); c != nil && h.extensions != nil && h.extensions.reg != nil {
-			if p := h.extensions.reg.Snapshot(c.ID()); p != nil && p.Manifest != nil && p.Manifest.MaskGated {
-				return c.ID(), true
-			}
-		}
-	}
-	return "", false
-}
-
-type callerMaskIDKey struct{}
+type (
+	callerMaskIDKey    struct{}
+	assembledPluginKey struct{}
+)
 
 // WithCallerMaskID 在工具调用上下文中附带经服务端鉴权后的调用方人格面具 ID（用于审计落盘）。
 func WithCallerMaskID(ctx context.Context, maskID string) context.Context {
@@ -891,6 +873,21 @@ func WithCallerMaskID(ctx context.Context, maskID string) context.Context {
 // CallerMaskID 读取工具调用上下文中经服务端鉴权后的调用方人格面具 ID。
 func CallerMaskID(ctx context.Context) string {
 	v, _ := ctx.Value(callerMaskIDKey{}).(string)
+	return v
+}
+
+// WithAssembledPlugin 标记该次调用已由上层按人格面具 plugins 显式装配（或经 Operator 授权）放行对应扩展 ID，
+// 使佩戴面具的普通 Agent 能平等调用任何已装配扩展（包括默认未对零面具 Agent 开放的连接器与内置扩展）。
+func WithAssembledPlugin(ctx context.Context, extID string) context.Context {
+	if extID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, assembledPluginKey{}, extID)
+}
+
+// AssembledPlugin 读取经上层鉴权放行的显式装配扩展 ID。
+func AssembledPlugin(ctx context.Context) string {
+	v, _ := ctx.Value(assembledPluginKey{}).(string)
 	return v
 }
 
@@ -913,27 +910,18 @@ func (h *Manager) InboxVisibilitySource(name string) (string, bool) {
 }
 
 // ToolAccess classifies every tool CallTool can dispatch, without running it. Connector reads are declared by the
-// connector; its Actions are writes. Subscription dry runs only read, while save/run can change or notify. Computer,
-// browser and iPhone control are actions for this policy even when an individual invocation only observes.
+// connector; its Actions are writes. Built-in extension tools follow the unified builtinToolProviders registry.
 func (h *Manager) ToolAccess(name string) (known, readOnly bool) {
+	if h == nil || name == "" {
+		return false, false
+	}
 	if h.connectors != nil && h.connectors.Offers(name) {
 		return true, h.connectors.ReadOnly(name)
 	}
-	switch {
-	case name == larkImageTool:
-		hp, _ := h.larkImageSource()
-		return hp != nil, hp != nil
-	case isComputerTool(name), isBrowserTool(name), isIPhoneTool(name):
-		return true, false
-	case isCloudTool(name): // the hosts are read; an action is a write even when it only reads
-		return true, name == toolCloudHosts
-	case isSubscriptionTool(name):
-		return true, name == "subscription_list" || name == "subscription_get" ||
-			name == "subscription_sources" || name == "subscription_dry_run"
-	case isOrcaBotTool(name):
-		return true, name != orcaBotSendTool
-	case isReleaseTool(name):
-		return true, isReleaseReadOnlyTool(name)
+	for _, p := range builtinToolProviders {
+		if k, ro := p.matchAccess(h, name); k {
+			return true, ro
+		}
 	}
 	return false, false
 }

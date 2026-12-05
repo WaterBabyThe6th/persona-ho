@@ -84,11 +84,6 @@ data class ExtensionManifest(
      * The program checks a change of its settings or secrets before the hub saves it (settings.check).
      */
     @SerialName("settings_check") val settingsCheck: Boolean? = null,
-    /**
-     * When true, MCP tools exposed by this extension are hidden and refused by default unless the caller's effective
-     * agent mask explicitly grants this extension id in plugins.
-     */
-    @SerialName("mask_gated") val maskGated: Boolean? = null,
     val permissions: ExtensionPermissions? = null,
     /**
      * Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs

@@ -75,7 +75,6 @@ type ExtensionView struct {
 	Version            string              `json:"version,omitempty"`
 	Source             string              `json:"source,omitempty"` // builtin | hub.json | installed
 	Enabled            bool                `json:"enabled"`
-	MaskGated          bool                `json:"mask_gated,omitempty"`
 	Description        string              `json:"description,omitempty"`
 	IconURL            string              `json:"icon_url,omitempty"`
 	Downloads          *int64              `json:"downloads,omitempty"`
@@ -402,7 +401,7 @@ func (ps *extensions) summaryView(ctx context.Context, p *extension.Extension) E
 	m := p.Full
 	l := ps.h.contextLang(ctx)
 	v := ExtensionView{ID: p.Record.ID, Name: p.L10n.Name(l, m.Name), Kind: m.Kind(), Version: p.Record.Version, Source: p.Record.Source,
-		Enabled: p.Record.Enabled, MaskGated: m.MaskGated, Description: p.L10n.Description(l, m.Description), Contributes: m.Contributions(), Warnings: p.WarningTexts(l)}
+		Enabled: p.Record.Enabled, Description: p.L10n.Description(l, m.Description), Contributes: m.Contributions(), Warnings: p.WarningTexts(l)}
 	if c, ok := p.Legacy.(ExtensionConfig); ok {
 		v.Kind, v.Version = c.Kind, ""
 	}
@@ -611,7 +610,7 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	if err := reg.AddBuiltinTranslated(iphoneManifest(h), "", false, iphoneTranslations()); err != nil { // the same, for paired iPhones (iphone.go)
 		h.logf("plugin iphone: %v", err)
 	}
-	if err := reg.AddBuiltinTranslated(releaseManifest(h), "", false, releaseTranslations()); err != nil { // 受控上线发布内置扩展，默认关闭且 MaskGated（release_extension.go）
+	if err := reg.AddBuiltinTranslated(releaseManifest(h), "", false, releaseTranslations()); err != nil { // 受控上线发布内置扩展，默认关闭，与其他扩展平等遵循面具 plugins 装配（release_extension.go）
 		h.logf("plugin release: %v", err)
 	}
 	if m := imessageManifest(h); m != nil { // which Mac's Messages (imessage_extension.go); none without the module
