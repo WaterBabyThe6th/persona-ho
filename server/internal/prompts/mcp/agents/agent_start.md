@@ -2,7 +2,7 @@ Start a development Agent with a directory and first prompt. Check machines_list
 
 Send to the existing Agent, or replace it using task_plan with continues. Separate work needs distinct_from (todo_id and reason).
 
-The launcher decides the agent: Claude Code's starts Claude Code; pi or cursor (or one listed as that agent) starts pi or the Cursor CLI in a herdr pane with the model you give; agy starts the Antigravity CLI on the computer's companion when connected, else in a pane. Those three take no permission mode and no ultracode; their effort is their own.
+Launcher selects the agent: Claude Code; pi/cursor in a herdr pane with model; agy on companion if connected, else pane. Pi/cursor/agy ignore permission/ultracode and manage own effort.
 
 For parallel work, worktree.branch uses the machine engine to create a visible checkout. Never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, and a branch checked out elsewhere is refused.
 
@@ -95,7 +95,7 @@ Give `ultracode: true` for a large task: one that spans many files or needs chec
     },
     "mask": {
       "type": "string",
-      "description": "agent mask id (from agent_masks); explicit options override it"
+      "description": "agent mask id (from agent_masks); required when masks exist — pick by description; explicit options override it"
     },
     "host": {
       "type": "string",

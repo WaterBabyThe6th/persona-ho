@@ -59,9 +59,8 @@ func TestTaskPlanStartHost(t *testing.T) {
 		{name: "named companion away", launcher: "agy", host: proto.HostAgy, launchers: companionLaunchers(), away: true,
 			want: []string{"agy"}, failed: proto.CodeAgyCompanionOffline},
 		{name: "claude", launcher: "claude", launchers: companionLaunchers(), want: []string{""}},
-		{name: "preset herdr leader", launcher: "agy", role: roleLeader, tierHost: new(proto.EngineHerdr), launchers: companionLaunchers(), want: []string{"herdr"}},
-		{name: "preset herdr worker", launcher: "agy", role: "worker", tierHost: new(proto.EngineHerdr), launchers: companionLaunchers(), want: []string{"herdr"}},
-		{name: "named companion overrides preset", launcher: "agy", host: proto.HostAgy, role: roleLeader, tierHost: new(proto.EngineHerdr),
+		{name: "preset herdr", launcher: "agy", tierHost: new(proto.EngineHerdr), launchers: companionLaunchers(), want: []string{"herdr"}},
+		{name: "named companion overrides preset", launcher: "agy", host: proto.HostAgy, tierHost: new(proto.EngineHerdr),
 			launchers: companionLaunchers(), want: []string{"agy"}},
 		{name: "other launcher bypasses preset", launcher: "claude", tierHost: new(proto.EngineHerdr), launchers: companionLaunchers(), want: []string{""}},
 	} {
@@ -75,7 +74,6 @@ func TestTaskPlanStartHost(t *testing.T) {
 				ctx := context.Background()
 				task := readonlyTestTask("")
 				task.Readonly, task.Launcher, task.Host = false, tc.launcher, tc.host
-				task.Role = tc.role
 				if tc.tierHost != nil {
 					st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 					s.setStore(func() Store { return st })

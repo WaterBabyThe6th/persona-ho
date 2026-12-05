@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.",
+  "description": "Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. When masks exist, pick `mask` via `agent_masks` by description. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -407,7 +407,7 @@
             },
             "mask": {
               "type": "string",
-              "description": "agent mask id"
+              "description": "mask id from agent_masks; required when masks exist (pick by description)"
             },
             "speed": {
               "type": "string",

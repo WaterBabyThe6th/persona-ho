@@ -104,6 +104,7 @@ func (s *Service) directionClearSnapshot(ctx context.Context, machine, session s
 	open, total := s.snapshotOpenTodos(ctx, web)
 	snapshot := prompts.Snapshot{Now: time.Now().In(loc), Zone: loc.String(), NoPhone: true, TasksKernel: cfg.tasksKernelOn(),
 		Tasks: s.snapshotTasksIncludingRecent(ctx, web, false), OpenTodos: open, OpenTodosTotal: total, OpenTodosLoaded: open != nil}
+	snapshot.AgentMasks, snapshot.AgentMasksTotal = s.snapshotAgentMasks(ctx)
 	if s.isMain(ctx, session) {
 		s.addSourceSyncToSnapshot(ctx, &snapshot)
 	}
@@ -204,6 +205,7 @@ func (s *Service) contextSnapshotWithSourceSync(ctx context.Context, scope strin
 		out.ModelProfile.Lookup = lookup()
 	}
 	out.DefaultCodingAgent = s.defaultCodingAgentSummary(ctx)
+	out.AgentMasks, out.AgentMasksTotal = s.snapshotAgentMasks(ctx)
 	out.Notified, out.NotifiedTotal = s.snapshotNotified(ctx, time.Now()) // read live: the cached snapshot may be 45 s behind
 	out = scopeSnapshot(out, scope)
 	if background {
@@ -385,6 +387,7 @@ var snapshotOmits = []func(*prompts.SnapshotOmit){
 	func(o *prompts.SnapshotOmit) { o.Routines = true },
 	func(o *prompts.SnapshotOmit) { o.Following = true },
 	func(o *prompts.SnapshotOmit) { o.Followups = true },
+	func(o *prompts.SnapshotOmit) { o.AgentMasks = true },
 	func(o *prompts.SnapshotOmit) { o.KB = true },
 	func(o *prompts.SnapshotOmit) { o.Asked = true },
 	func(o *prompts.SnapshotOmit) { o.Unaccepted = true },

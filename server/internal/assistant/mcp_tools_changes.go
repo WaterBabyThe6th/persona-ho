@@ -39,7 +39,7 @@ func (c *mcpToolChanges) notify() {
 	c.cursor, c.changed = randomHex(16), make(chan struct{})
 }
 
-// mcpToolsHeartbeat is a discovery heartbeat, not a legacy startup wait. Revision-aware calls never use leaderListWait.
+// mcpToolsHeartbeat 用于发现机制心跳，不再依赖已移除的旧启动等待逻辑。
 var mcpToolsHeartbeat = 30 * time.Second
 
 // mcpToolsWatchEvent is a test-only observation hook. Production leaves it nil.

@@ -70,7 +70,7 @@ func TestOrcaLeaderOnHerdrDefaultRecoversPlacementBeforeFirstWorker(t *testing.T
 	var plan struct {
 		Tasks []map[string]any `json:"tasks"`
 	}
-	if err := json.Unmarshal(leaderPlanArgs(roleLeader), &plan); err != nil {
+	if err := json.Unmarshal(leaderPlanArgs(""), &plan); err != nil {
 		t.Fatal(err)
 	}
 	plan.Tasks[0]["host"], plan.Tasks[0]["workspace"] = proto.EngineOrca, "new"

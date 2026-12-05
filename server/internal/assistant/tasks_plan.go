@@ -145,14 +145,12 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.BackendStartDigest = ""
 		t.WorkspaceError = nil
 		t.Mask = strings.TrimSpace(t.Mask)
-		if t.Mask != "" {
-			mask, _, err := s.resolveMaskForStart(ctx, t.Mask)
-			if err != nil {
-				return "", fmt.Errorf("task %d: %w", i+1, err)
-			}
-			if !t.readonlyExplicit && mask.Readonly {
-				t.Readonly = true
-			}
+		mask, _, err := s.resolveRequiredMaskForDispatch(ctx, t.Mask)
+		if err != nil {
+			return "", fmt.Errorf("task %d: %w", i+1, err)
+		}
+		if mask.ID != "" && !t.readonlyExplicit && mask.Readonly {
+			t.Readonly = true
 		}
 		asked := strings.TrimSpace(t.Permission) // the caller's own, before read-only replaces it
 		if t.Readonly {
@@ -221,9 +219,6 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		} else {
 			t.BlockedByPR = nil
-		}
-		if err := t.checkRole(scope != nil); err != nil {
-			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
 		if err := t.normalizeMachinePolicy(); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
@@ -867,8 +862,8 @@ func samePendingWork(pending, release PlanTask) bool {
 		a.WorkModeNow == b.WorkModeNow && a.CompletionModeNow == b.CompletionModeNow &&
 		pending.Machine == release.Machine && pending.Cwd == release.Cwd && pending.Readonly == release.Readonly &&
 		pending.Permission == release.Permission && pending.Project == release.Project && pending.DirectionID == release.DirectionID &&
-		pending.Supervisor == release.Supervisor && pending.Role == release.Role && pending.PartOf == release.PartOf &&
-		pending.Launcher == release.Launcher && pending.Model == release.Model && pending.Tier == release.Tier &&
+		pending.Supervisor == release.Supervisor && pending.PartOf == release.PartOf &&
+		pending.Launcher == release.Launcher && pending.Model == release.Model && pending.Tier == release.Tier && pending.Mask == release.Mask &&
 		pending.Effort == release.Effort && pending.Speed == release.Speed && reflect.DeepEqual(pending.Ultracode, release.Ultracode) &&
 		slices.Equal(pending.After, release.After) && reflect.DeepEqual(pending.BlockedByPR, release.BlockedByPR) &&
 		reflect.DeepEqual(pending.Workspace, release.Workspace)
@@ -1037,16 +1032,6 @@ func planErr(w http.ResponseWriter, err error) {
 	default:
 		apierr.Write(w, http.StatusServiceUnavailable, err)
 	}
-}
-
-// checkRole validates optional legacy role values ("", "worker", "leader") for backward compatibility with older
-// clients; unknown values are rejected.
-func (t *PlanTask) checkRole(_ bool) error {
-	t.Role = strings.TrimSpace(t.Role)
-	if t.Role == "" || t.Role == "worker" || t.Role == roleLeader {
-		return nil
-	}
-	return fmt.Errorf("role %q is not one: \"worker\" or \"leader\"", t.Role)
 }
 
 // planPushOver: a plan card is decided anywhere (Start, Don't start, a withdrawal). Its push carried the plan's id as

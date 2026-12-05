@@ -35,7 +35,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if a.Title == "" || a.Prompt == "" {
 		return "", errors.New("task_spawn requires title and prompt; nothing was started")
 	}
-	mask, _, err := s.resolveMaskForStart(ctx, a.Mask)
+	mask, _, err := s.resolveRequiredMaskForDispatch(ctx, a.Mask)
 	if err != nil {
 		return "", fmt.Errorf("task_spawn: %w; nothing was started", err)
 	}

@@ -87,103 +87,74 @@ func roleContractStartGeneral(t *testing.T, s *Service, self, role, model string
 	return body.Plan, todoNow(s, todoID)
 }
 
-// Role is now optional ("", "worker", "leader" are accepted for backward compatibility), while unknown role values
-// are still rejected before any durable plan, to-do, or Agent start exists.
-func TestTaskPlanRoleContractRejectsNewGeneralTasksWithoutDurableEffects(t *testing.T) {
-	t.Run("unknown", func(t *testing.T) {
-		s, f, st := roleContractStoredService(t)
-		res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask("boss"))
-		if !res.IsError || !strings.Contains(res.Content[0].Text, "role") {
-			t.Fatalf("new general task with unknown role was accepted or refused for the wrong reason: %+v", res)
-		}
-		if got := roleContractStoredPlanCount(st); got != 0 {
-			t.Fatalf("refused role stored %d plans", got)
-		}
-		if got := todoCount(s); got != 0 {
-			t.Fatalf("refused role created %d to-dos", got)
-		}
-		if got := len(f.started()); got != 0 {
-			t.Fatalf("refused role started %d Agents", got)
-		}
-	})
-	t.Run("missing_accepted", func(t *testing.T) {
-		s, _, _ := roleContractStoredService(t)
-		res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask(""))
-		if res.IsError {
-			t.Fatalf("new general task omitting role was rejected: %+v", res)
-		}
-	})
-}
-
-// Explicit worker keeps ordinary dispatch; an ordinary eligible conversation may still dispatch an explicit leader.
-// A live side conversation owns and supervises what it dispatches (#13657). Deliberately misleading synthetic model ids
-// cannot participate in either role decision.
-func TestTaskPlanRoleContractExplicitDispatch(t *testing.T) {
-	for _, tt := range []struct {
-		role, model, source string
-	}{
-		{role: "worker", model: "synthetic-leader-named-71c4", source: "manual"},
-		{role: "leader", model: "synthetic-worker-named-a905", source: sourceLeader},
-	} {
-		t.Run(tt.role, func(t *testing.T) {
-			s, f := newQuietService(t)
-			f.known["conv2"] = true
-			f.setSessions("server",
-				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-				proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-			plan, todo := roleContractStartGeneral(t, s, "conv2", tt.role, tt.model)
-			if got := plan.Tasks[0].Role; got != tt.role {
-				t.Fatalf("stored role = %q, want %q", got, tt.role)
-			}
-			if todo.Origin != "conv2" || todo.Supervision == nil || todo.Supervision.Supervisor != "conv2" {
-				t.Fatalf("live side conversation does not supervise the %s it dispatched: origin %q, supervision %+v", tt.role, todo.Origin, todo.Supervision)
-			}
-			if len(todo.Agents) != 1 || todo.Agents[0].Source != tt.source || todo.Agents[0].Via != "" {
-				t.Fatalf("explicit %s changed the existing agent link: %+v", tt.role, todo.Agents)
-			}
-			starts := f.started()
-			if len(starts) != 1 || starts[0]["model"] != tt.model {
-				t.Fatalf("the synthetic model was not preserved for explicit %s: %+v", tt.role, starts)
-			}
-		})
+// 验证 task_plan 与 agent_plan 不再依赖 role 字段：
+// 1. 通用 task_plan 忽略已废弃的 role JSON 键（兼容旧调用），且不落库任何 role 字段；
+// 2. 子 Agent 级联 task_plan（DisallowUnknownFields）拒绝废弃的 role 字段；
+// 3. 历史数据库中带 "role": "leader" 或无 role 的旧计划均可安全读取、启动与重试；
+// 4. 所有活跃 MCP schema 均不再包含 role 字段。
+func TestTaskPlanRoleContractNoRoleRequired(t *testing.T) {
+	s, _, _ := roleContractStoredService(t)
+	res := roleContractGeneralCall(t, s, "conv1", roleContractGeneralTask(""))
+	if res.IsError {
+		t.Fatalf("new general task omitting role was rejected: %+v", res)
 	}
 }
 
-// Agent-scoped task_plan accepts omitted, "worker", and legacy "leader" roles (always keeping Parent/Via),
-// while rejecting unknown role garbage.
+// 顶层任务与侧边对话派发无需 role 字段，统一按 manual 绑定并保留显式模型。
+func TestTaskPlanRoleContractExplicitDispatch(t *testing.T) {
+	s, f := newQuietService(t)
+	f.known["conv2"] = true
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	const model = "synthetic-model-71c4"
+	_, todo := roleContractStartGeneral(t, s, "conv2", "", model)
+	if todo.Origin != "conv2" || todo.Supervision == nil || todo.Supervision.Supervisor != "conv2" {
+		t.Fatalf("live side conversation does not supervise the task it dispatched: origin %q, supervision %+v", todo.Origin, todo.Supervision)
+	}
+	if len(todo.Agents) != 1 || todo.Agents[0].Source != "manual" || todo.Agents[0].Via != "" {
+		t.Fatalf("unexpected top-level agent link: %+v", todo.Agents)
+	}
+	starts := f.started()
+	if len(starts) != 1 || starts[0]["model"] != model {
+		t.Fatalf("the synthetic model was not preserved: %+v", starts)
+	}
+}
+
+// 子 Agent 级联 task_plan 接受无 role 的正常子任务，拒绝已废弃的 role 字段且不产生任何落库副作用。
 func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 	for _, role := range []string{"", "boss", "leader", "worker"} {
 		name := role
 		if name == "" {
-			name = "missing"
+			name = "no_role"
 		}
 		t.Run(name, func(t *testing.T) {
 			s, f := newQuietService(t)
 			ctx := context.Background()
-			_, leader := roleContractStartGeneral(t, s, "conv1", "leader", "synthetic-restricted-parent-3e81")
+			_, leader := roleContractStartGeneral(t, s, "conv1", "", "synthetic-restricted-parent-3e81")
 			agent := leader.Agents[0]
 			ref := leaderRef(agent.MachineID, agent.SessionID)
 			res := s.mcpCall(ctx, agent.MachineID, agent.SessionID, "task_plan", mustJSON(map[string]any{
 				"tasks": []any{roleContractLeaderTask(role)},
 			}), false)
-			if role == "boss" {
+			if role != "" {
 				if !res.IsError || !strings.Contains(res.Content[0].Text, "role") {
-					t.Fatalf("restricted task_plan with role %q was accepted or refused for the wrong reason: %+v", role, res)
+					t.Fatalf("restricted task_plan with deprecated role %q was accepted or refused for the wrong reason: %+v", role, res)
 				}
 				if got := len(todosOpenedBy(s, ref)); got != 0 {
-					t.Fatalf("restricted role %q created %d child to-dos", role, got)
+					t.Fatalf("rejected role %q created %d child to-dos", role, got)
 				}
 				plans, err := s.conversationPlans(ctx, ref)
 				if err != nil || len(plans) != 0 {
-					t.Fatalf("restricted role %q stored child plans: %+v, %v", role, plans, err)
+					t.Fatalf("rejected role %q stored child plans: %+v, %v", role, plans, err)
 				}
 				if got := len(f.started()); got != 1 {
-					t.Fatalf("restricted role %q started a child Agent; total starts = %d", role, got)
+					t.Fatalf("rejected role %q started a child Agent; total starts = %d", role, got)
 				}
 				return
 			}
 			if res.IsError {
-				t.Fatalf("agent task_plan with role %q was rejected: %+v", role, res)
+				t.Fatalf("agent task_plan without role was rejected: %+v", res)
 			}
 			var child Todo
 			waitFor(t, "the delegated child link", func() bool {
@@ -202,33 +173,32 @@ func TestTaskLeaderRoleContractRestrictedTaskPlan(t *testing.T) {
 			if err != nil || len(plans) != 1 || len(plans[0].Tasks) != 1 {
 				t.Fatalf("delegated child plan: %+v, %v", plans, err)
 			}
-			if task := plans[0].Tasks[0]; task.Role != role || task.Parent != leader.ID || task.TodoID != child.ID {
+			if task := plans[0].Tasks[0]; task.Parent != leader.ID || task.TodoID != child.ID {
 				t.Fatalf("delegated child was not stored beneath its parent: %+v", task)
 			}
 		})
 	}
 }
 
-// This is old stored JSON, not a newly admitted plan: its omitted role remains readable and both stored-plan start and
-// retry take the pre-existing ordinary-worker path.
+// 历史数据库中保存的旧计划 JSON（无论是否包含已废弃的 "role": "leader"/"worker" 字段）均须安全反序列化、启动与重试。
 func TestTaskPlanRoleContractLegacyStoredPlanStartAndRetry(t *testing.T) {
 	ctx := context.Background()
 	s, f, st := roleContractStoredService(t)
 	now := time.Now().UTC()
-	legacyJSON := json.RawMessage(`[{"title":"Legacy worker","prompt":"Start and retry the old stored task","machine":"box","cwd":"/code/app","readonly":false,"permission":"bypassPermissions","done_when":["old plan starts and retries"]}]`)
+	legacyJSON := json.RawMessage(`[{"title":"Legacy worker","prompt":"Start and retry the old stored task","role":"leader","machine":"box","cwd":"/code/app","readonly":false,"permission":"bypassPermissions","done_when":["old plan starts and retries"]}]`)
 	if err := st.CreateTaskPlan(ctx, db.TaskPlanRow{
-		ID: "plan_legacy_without_role", Conversation: "conv1", Tasks: legacyJSON, State: planOpen, CreatedAt: now, UpdatedAt: now,
+		ID: "plan_legacy_with_role", Conversation: "conv1", Tasks: legacyJSON, State: planOpen, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := s.loadPlan(ctx, "plan_legacy_without_role")
-	if err != nil || len(loaded.Tasks) != 1 || loaded.Tasks[0].Role != "" {
-		t.Fatalf("legacy stored plan is not readable with an empty role: %+v, %v", loaded, err)
+	loaded, err := s.loadPlan(ctx, "plan_legacy_with_role")
+	if err != nil || len(loaded.Tasks) != 1 || loaded.Tasks[0].Title != "Legacy worker" {
+		t.Fatalf("legacy stored plan is not readable: %+v, %v", loaded, err)
 	}
-	if w := request(s, http.MethodGet, "/api/v1/task-plans/plan_legacy_without_role", ""); w.Code != http.StatusOK {
+	if w := request(s, http.MethodGet, "/api/v1/task-plans/plan_legacy_with_role", ""); w.Code != http.StatusOK {
 		t.Fatalf("reading legacy stored plan: %d %s", w.Code, w.Body.String())
 	}
-	w := request(s, http.MethodPost, "/api/v1/task-plans/plan_legacy_without_role/start", `{}`)
+	w := request(s, http.MethodPost, "/api/v1/task-plans/plan_legacy_with_role/start", `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("starting legacy stored plan: %d %s", w.Code, w.Body.String())
 	}
@@ -238,13 +208,10 @@ func TestTaskPlanRoleContractLegacyStoredPlanStartAndRetry(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &started); err != nil || started.Plan == nil || len(started.Plan.Tasks) != 1 {
 		t.Fatalf("decoding started legacy plan: %+v, %v", started.Plan, err)
 	}
-	if started.Plan.Tasks[0].Role != "" {
-		t.Fatalf("starting rewrote the legacy task's role: %+v", started.Plan.Tasks[0])
-	}
 	todoID := started.Plan.Tasks[0].TodoID
-	waitFor(t, "the legacy ordinary worker link", func() bool { return len(todoNow(s, todoID).Agents) == 1 })
+	waitFor(t, "the legacy ordinary agent link", func() bool { return len(todoNow(s, todoID).Agents) == 1 })
 	if agent := todoNow(s, todoID).Agents[0]; agent.Source != "manual" || agent.Via != "" {
-		t.Fatalf("legacy start was not ordinary-worker dispatch: %+v", agent)
+		t.Fatalf("legacy start agent link: %+v", agent)
 	}
 	if err := s.failTodo(ctx, todoID, "synthetic failed start for legacy retry"); err != nil {
 		t.Fatal(err)
@@ -252,26 +219,21 @@ func TestTaskPlanRoleContractLegacyStoredPlanStartAndRetry(t *testing.T) {
 	if w := request(s, http.MethodPost, "/api/v1/todos/"+todoID+"/retry", `{}`); w.Code != http.StatusOK {
 		t.Fatalf("retrying legacy stored plan: %d %s", w.Code, w.Body.String())
 	}
-	waitFor(t, "the legacy ordinary worker retry", func() bool {
+	waitFor(t, "the legacy ordinary retry", func() bool {
 		return len(f.started()) == 2 && todoNow(s, todoID).DoneAt == nil
 	})
 	agents := todoNow(s, todoID).Agents
 	if len(agents) == 0 {
-		t.Fatal("legacy retry has no ordinary-worker agent link")
+		t.Fatal("legacy retry has no agent link")
 	}
 	for _, agent := range agents {
 		if agent.Source != "manual" || agent.Via != "" {
-			t.Fatalf("legacy retry was not ordinary-worker dispatch: %+v", agents)
+			t.Fatalf("legacy retry agent link: %+v", agents)
 		}
-	}
-	stored, err := s.loadPlan(ctx, "plan_legacy_without_role")
-	if err != nil || stored.Tasks[0].Role != "" {
-		t.Fatalf("legacy retry rewrote or lost the empty role: %+v, %v", stored, err)
 	}
 }
 
-// Role admission does not alter tier resolution. Both explicit roles, and the empty role found only in legacy stored
-// data, resolve exactly the same arbitrary synthetic tier defaults through the existing tier function.
+// 清理 PlanTask.Role 后，tier 默认配置解析保持原样不受影响。
 func TestTaskPlanRoleContractTierDefaultsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	s, _, st := newProfileTaskService(t)
@@ -283,16 +245,12 @@ func TestTaskPlanRoleContractTierDefaultsUnchanged(t *testing.T) {
 	if err := st.PutSetting(ctx, modelProfilesKey, profiles); err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"worker", "leader", ""} {
-		t.Run("role_"+role, func(t *testing.T) {
-			task := PlanTask{Role: role, Tier: "standard"}
-			if err := s.applyTaskTier(ctx, &task); err != nil {
-				t.Fatal(err)
-			}
-			if task.Launcher != "claude" || task.Model != model || task.Effort != "low" || task.Tier != "standard" {
-				t.Fatalf("role %q changed tier defaults: %+v", role, task)
-			}
-		})
+	task := PlanTask{Tier: "standard"}
+	if err := s.applyTaskTier(ctx, &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Launcher != "claude" || task.Model != model || task.Effort != "low" || task.Tier != "standard" {
+		t.Fatalf("tier defaults changed: %+v", task)
 	}
 }
 

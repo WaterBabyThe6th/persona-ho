@@ -1,4 +1,4 @@
-List or inspect configured Agent Masks (reusable role presets with launcher, model, effort, permission mode, skills, plugins and system prompt) so you can pick a mask id when starting Agents with `agent_start`, `task_plan`, or `task_spawn`. Use `op: "list"` (default) to list all masks or `op: "get"` with `id` to read one mask in full.{{template "shared/mcp_language" .}}
+List or inspect configured Agent Masks (launcher, model, effort, permission, skills, plugins, system prompt). When masks exist, pick the best mask id by its description for `agent_start`, `task_plan`, or `task_spawn`. Use `op: "list"` (default) to list all masks or `op: "get"` with `id` to inspect one.{{template "shared/mcp_language" .}}
 
 ```json
 {

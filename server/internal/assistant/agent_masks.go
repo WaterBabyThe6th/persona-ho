@@ -587,8 +587,67 @@ func (s *Service) decorateSessionMasks(machine string, list []proto.Session) {
 	b.mu.RUnlock()
 }
 
-// resolveMaskForStart resolves maskID and renders its structured <agent_mask> context block.
-// Returns zero values and nil error when maskID is empty.
+const (
+	// 自愈错误提示中最多展示的可用面具条数，避免超长列表淹没上下文
+	maxAvailableMaskHintItems = 20
+	// 单条面具 description 在自愈提示中的最大展示字符数
+	maxAvailableMaskDescRunes = 120
+)
+
+// formatAvailableMasksHint 将可用人格面具格式化为简洁、按 description 挑选的自愈清单。
+func formatAvailableMasksHint(masks []db.AgentMask) string {
+	var b strings.Builder
+	limit := min(len(masks), maxAvailableMaskHintItems)
+	for i := 0; i < limit; i++ {
+		m := masks[i]
+		b.WriteString("\n- ")
+		b.WriteString(m.ID)
+		if name := oneLine(m.Name); name != "" && name != m.ID {
+			b.WriteString(" (")
+			b.WriteString(name)
+			b.WriteByte(')')
+		}
+		if desc := clip(oneLine(m.Description), maxAvailableMaskDescRunes); desc != "" {
+			b.WriteString(": ")
+			b.WriteString(desc)
+		}
+	}
+	if len(masks) > limit {
+		fmt.Fprintf(&b, "\n... and %d more (call agent_masks to list all)", len(masks)-limit)
+	}
+	return b.String()
+}
+
+// unknownAgentMaskError 生成未知面具的自愈错误提示，附上当前可用面具的 id、name 与 description。
+func (s *Service) unknownAgentMaskError(ctx context.Context, maskID string) error {
+	masks, err := s.listAgentMasks(ctx)
+	if err != nil || len(masks) == 0 {
+		return fmt.Errorf("unknown agent mask %q (no agent masks are configured in this instance; omit mask to use the default configuration)", maskID)
+	}
+	return fmt.Errorf("unknown agent mask %q. Pick one of the configured masks based on its description (call agent_masks for full details):%s", maskID, formatAvailableMasksHint(masks))
+}
+
+// resolveRequiredMaskForDispatch 用于模型派发/启动 Agent 入口（task_plan、agent_start、task_spawn）：
+// 当实例存在可用人格面具时强制要求指定 mask，漏传或传错均返回带可用面具列表的自愈错误；
+// 当实例尚未配置任何面具（0 masks）时平滑降级放行，不阻塞启动。
+func (s *Service) resolveRequiredMaskForDispatch(ctx context.Context, maskID string) (db.AgentMask, string, error) {
+	maskID = strings.TrimSpace(maskID)
+	if maskID == "" {
+		masks, err := s.listAgentMasks(ctx)
+		if err != nil {
+			return db.AgentMask{}, "", err
+		}
+		if len(masks) == 0 {
+			// 零面具实例平滑降级：不阻塞启动，照常走默认配置
+			return db.AgentMask{}, "", nil
+		}
+		return db.AgentMask{}, "", fmt.Errorf("mask is required because agent masks are configured in this instance. Choose the most suitable mask id based on its description (call agent_masks for full details):%s", formatAvailableMasksHint(masks))
+	}
+	return s.resolveMaskForStart(ctx, maskID)
+}
+
+// resolveMaskForStart 按 maskID 解析人格面具并渲染结构化 <agent_mask> 上下文块。
+// maskID 为空时返回零值与 nil（用于人类 GUI 入口或历史计划回放）；传错未知 mask 时返回自愈提示。
 func (s *Service) resolveMaskForStart(ctx context.Context, maskID string) (db.AgentMask, string, error) {
 	maskID = strings.TrimSpace(maskID)
 	if maskID == "" {
@@ -596,7 +655,7 @@ func (s *Service) resolveMaskForStart(ctx context.Context, maskID string) (db.Ag
 	}
 	mask, err := s.getAgentMask(ctx, maskID)
 	if errors.Is(err, db.ErrNotFound) {
-		return db.AgentMask{}, "", fmt.Errorf("unknown agent mask %q", maskID)
+		return db.AgentMask{}, "", s.unknownAgentMaskError(ctx, maskID)
 	}
 	if err != nil {
 		return db.AgentMask{}, "", err
@@ -721,7 +780,7 @@ func (s *Service) toolAgentMasks(ctx context.Context, args json.RawMessage) (str
 		}
 		mask, err := s.getAgentMask(ctx, id)
 		if errors.Is(err, db.ErrNotFound) {
-			return "", fmt.Errorf("unknown agent mask %q", id)
+			return "", s.unknownAgentMaskError(ctx, id)
 		}
 		if err != nil {
 			return "", err
@@ -731,6 +790,35 @@ func (s *Service) toolAgentMasks(ctx context.Context, args json.RawMessage) (str
 	default:
 		return "", fmt.Errorf("unsupported agent_masks op %q (use list or get)", op)
 	}
+}
+
+const (
+	// 动态快照中最多展示的人格面具摘要数，避免挤压其他状态区块预算
+	snapshotAgentMaskLimit     = 12
+	snapshotAgentMaskDescRunes = 60
+)
+
+// snapshotAgentMasks 返回动态快照所需的轻量人格面具摘要；零面具或读取失败时返回 nil，保证零开销与向后兼容。
+func (s *Service) snapshotAgentMasks(ctx context.Context) ([]prompts.SnapshotAgentMask, int) {
+	masks, err := s.listAgentMasks(ctx)
+	if err != nil || len(masks) == 0 {
+		return nil, 0
+	}
+	limit := min(len(masks), snapshotAgentMaskLimit)
+	out := make([]prompts.SnapshotAgentMask, 0, limit)
+	for i := 0; i < limit; i++ {
+		m := masks[i]
+		name := oneLine(m.Name)
+		if name == m.ID {
+			name = ""
+		}
+		out = append(out, prompts.SnapshotAgentMask{
+			ID:          m.ID,
+			Name:        name,
+			Description: clip(oneLine(m.Description), snapshotAgentMaskDescRunes),
+		})
+	}
+	return out, len(masks)
 }
 
 func (s *Service) toolAgentMasksResult(ctx context.Context, args json.RawMessage) proto.ToolResult {

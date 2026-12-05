@@ -16,45 +16,26 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Task leaders (#3656, docs/assistant/unified-entry.md "Task leaders"). A task the main conversation or a leader
-// conversation hands out with task_plan role "leader" has a coding agent that leads it: it gets a restricted task_plan
-// of its own and hands workers to its task, and what the workers report goes to it. Depth stops there: dot (a leader
-// conversation) → task leader → worker; a worker hands out nothing (workerRefusal).
-//
-// What is kept, with no new column or table: the leader's todo_agents row has source "leader" (set when its agent is
-// linked from the plan task's Role, which the saved plan keeps), and each worker's row has source "worker" and via the
-// leader's task id. A worker's todo is a supervised task like any other, with the leader's agent session as the
-// ledger's supervisor (so the API shows it, and a restart keeps it) and the task's done_when. Where a supervisor is a
-// conversation everything goes to that conversation; here the same signals, the worker's reports included, are one
-// message into the leader agent's session instead (deliverToLeaderAgent, called from sendDigest), and the leader closes
-// its workers with a task_review of its own that reaches its direct workers only (leaderTaskReview). None of it goes
-// through digestTo, which would send a session that is no conversation to the main chat. What a leader needs the user
-// for goes up to the conversation that handed it its task (sigDecide).
+// 任务级联委派与递归监管（task_plan / task_review）。
+// 所有非 guest 编程 Agent 均拥有统一的委派、子任务创建与验收能力，不再区分 leader/worker 角色；
+// 仅保留 todo_agents.source 中的 "worker"（标记父子任务的 Via 关联）及历史记录 "leader" 的安全兼容读取。
 
 const (
-	roleLeader = "leader"
-	// sourceLeader and sourceWorker are todo_agents.source of a task leader's agent and of its workers' (via: the
-	// leader's task id), as sourceReview marks a reviewer.
+	// sourceLeader 仅用于安全读取历史数据库中的旧 todo_agents 记录；新派发任务不再写入此值。
 	sourceLeader = "leader"
+	// sourceWorker 标记通过父 Agent 委派产生的子任务记录（配合 via 指向父任务 ID）。
 	sourceWorker = "worker"
-	// leaderWorkersMost bounds the workers of one leader that are open at a time.
+	// leaderWorkersMost 限制单个父任务同时处于开放状态的直接子任务数量上限。
 	leaderWorkersMost = 8
 )
 
-// leaderListWait bounds only legacy one-shot/direct discovery while a leader start reaches its link. Revision-aware
-// watches use their cursor and heartbeat instead.
-var leaderListWait = 8 * time.Second
-
 func (a TodoAgent) active() bool { return a.ReleasedAt == nil && a.DismissedAt == nil }
 
-// linkSource is the todo_agents source and via the agent of plan task t is linked with.
-// Parent is checked before legacy Role so child tasks never lose their parent todo link.
+// linkSource 返回计划任务 t 绑定到 todo_agents 时的 source 与 via：
+// 子任务（t.Parent != ""）写入 sourceWorker 并以 via 关联父任务 ID；顶层任务写入 "manual"。
 func (t PlanTask) linkSource() (source, via string) {
-	switch {
-	case t.Parent != "":
+	if t.Parent != "" {
 		return sourceWorker, t.Parent
-	case t.Role == roleLeader:
-		return sourceLeader, ""
 	}
 	return "manual", ""
 }
@@ -364,12 +345,10 @@ type leaderScope struct {
 	agent TodoAgent
 }
 
-// leaderTaskIn is a worker task as a task leader may plan it: nothing else (no todo_id, attachments, project,
-// user_requested…) is read, an unknown field is refused. Every new worker declares role "worker".
+// leaderTaskIn 是子 Agent 调用 task_plan 时的受限入参结构：仅接受 schema 列出的字段，未知字段（含废弃的 role）将被拒绝。
 type leaderTaskIn struct {
 	Title            string             `json:"title"`
 	Prompt           string             `json:"prompt"`
-	Role             string             `json:"role"`
 	Machine          string             `json:"machine"`
 	MachinePolicy    string             `json:"machine_policy"`
 	Cwd              string             `json:"cwd"`
@@ -390,7 +369,7 @@ type leaderTaskIn struct {
 	DistinctFrom     []TaskDistinctFrom `json:"distinct_from"`
 }
 
-// workerTasks reads a leader's task_plan arguments as worker tasks beneath its task.
+// workerTasks 解析父 Agent 的 task_plan 参数为当前任务下的子任务列表。
 func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 	var in struct {
 		Tasks []leaderTaskIn `json:"tasks"`
@@ -403,7 +382,7 @@ func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 	}
 	out := make([]PlanTask, 0, len(in.Tasks))
 	for _, t := range in.Tasks {
-		pt := PlanTask{Title: t.Title, Prompt: t.Prompt, Role: t.Role, Machine: t.Machine, MachinePolicy: t.MachinePolicy, Cwd: t.Cwd,
+		pt := PlanTask{Title: t.Title, Prompt: t.Prompt, Machine: t.Machine, MachinePolicy: t.MachinePolicy, Cwd: t.Cwd,
 			Launcher: t.Launcher, Host: strings.TrimSpace(t.Host), Model: t.Model, Tier: t.Tier, Mask: strings.TrimSpace(t.Mask), Effort: t.Effort, Speed: t.Speed, Permission: t.Permission, MultiIssueReport: t.MultiIssueReport,
 			DoneWhen: t.DoneWhen, Goal: t.Goal, ExpectMinutes: t.ExpectMinutes, Why: t.Why, Parent: l.task.ID, Project: l.task.Project,
 			DistinctFrom: t.DistinctFrom}

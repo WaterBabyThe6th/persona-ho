@@ -898,7 +898,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Host = strings.TrimSpace(a.Host); checkStartHostName(a.Host) != nil {
 			return "", fmt.Errorf("%w; no agent was started", checkStartHostName(a.Host))
 		}
-		mask, maskCtx, err := s.resolveMaskForStart(ctx, a.Mask)
+		mask, maskCtx, err := s.resolveRequiredMaskForDispatch(ctx, a.Mask)
 		if err != nil {
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}

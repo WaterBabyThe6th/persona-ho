@@ -681,7 +681,7 @@ func TestSavedBackendTaskColdMirrorTimeoutFallsBackAndLaunches(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The saved operation can be admitted even if the task plan has no workspace preview.
-		task := PlanTask{TodoID: todo.ID, Machine: "box", Title: todo.Title, Prompt: todo.Notes, Role: "worker",
+		task := PlanTask{TodoID: todo.ID, Machine: "box", Title: todo.Title, Prompt: todo.Notes,
 			Workspace: &TaskWorkspace{Mode: workspaceBackend, Backend: &BackendWorkspaceSelection{OperationID: operationID}}}
 		now := time.Now().UTC()
 		plan := &TaskPlan{ID: planID, Conversation: conversation, Tasks: []PlanTask{task}, State: planStarted, CreatedAt: now, UpdatedAt: now}

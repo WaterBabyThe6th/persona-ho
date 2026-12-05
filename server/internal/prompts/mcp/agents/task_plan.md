@@ -1,4 +1,4 @@
-Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.
+Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks start now; others and owner_step wait for 开始. Queued = dispatched, not started. Reuse live Agents via agent_send; reminders aren't tasks. Writable needs done_when; readonly needs goal. Edits need readonly=false + write permission. When masks exist, pick `mask` via `agent_masks` by description. Respect org read-only refusals; only owner closes terminals. Explicit repo URL/path wins; non-repo tasks need no lookup. Retry failed starts via task_retry. Field rules: persona-work references/task-plan.md.
 
 `wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.{{template "shared/mcp_language" .}}
 
@@ -137,72 +137,16 @@ Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks 
             "type": "string",
             "description": "{{if eq .Lang "en"}}One-line reason in English for machine, directory and model.{{else if eq .Lang "ja"}}コンピュータ・ディレクトリ・モデルの理由を日本語で一行。{{else}}One-line reason in Chinese for machine, directory and model.{{end}}"
           },
-          "done_when": {
-            "type": "array",
-            "maxItems": 6,
-            "items": {
-              "type": "string"
-            },
-            "description": "{{if eq .Lang "en"}}Checkable results in English; required for writable tasks.{{else if eq .Lang "ja"}}確認可能な完了条件（日本語）。書き込みタスクは必須。{{else}}Checkable results in Chinese; required for writable tasks.{{end}}"
-          },
-          "goal": {
-            "type": "string",
-            "description": "{{if eq .Lang "en"}}One-line outcome in English; required for read-only tasks.{{else if eq .Lang "ja"}}得られる結果を日本語で一行。読み取り専用タスクは必須。{{else}}One-line outcome in Chinese; required for read-only tasks.{{end}}"
-          },
-          "out_of_bounds": {
-            "type": "array",
-            "maxItems": 6,
-            "items": {
-              "type": "string"
-            },
-            "description": "{{if eq .Lang "en"}}Forbidden actions or areas, in English.{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden actions or areas, in Chinese.{{end}}"
-          },
+          "done_when": {"type": "array", "maxItems": 6, "items": {"type": "string"}, "description": "{{if eq .Lang "en"}}Checkable results in English; required for writable tasks.{{else if eq .Lang "ja"}}確認可能な完了条件（日本語）。書き込みタスクは必須。{{else}}Checkable results in Chinese; required for writable tasks.{{end}}"},
+          "goal": {"type": "string", "description": "{{if eq .Lang "en"}}One-line outcome in English; required for read-only tasks.{{else if eq .Lang "ja"}}得られる結果を日本語で一行。読み取り専用タスクは必須。{{else}}One-line outcome in Chinese; required for read-only tasks.{{end}}"},
+          "out_of_bounds": {"type": "array", "maxItems": 6, "items": {"type": "string"}, "description": "{{if eq .Lang "en"}}Forbidden actions or areas, in English.{{else if eq .Lang "ja"}}禁止事項・対象外（日本語）。{{else}}Forbidden actions or areas, in Chinese.{{end}}"},
           "due": {"type": "string", "description": "date, RFC3339 or 2h/3d"},
-          "continues": {
-            "type": "string",
-            "description": "original todo id; needs continues_why"
-          },
-          "scope_revision": {
-            "type": "string",
-            "description": "exact task_scope revision"
-          },
-          "continues_why": {
-            "type": "string",
-            "description": "one-line reason"
-          },
-          "distinct_from": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": [
-                "todo_id",
-                "reason"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "todo_id": {
-                  "type": "string"
-                },
-                "reason": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            },
-            "description": "why each open todo differs"
-          },
-          "started_why": {
-            "type": "string",
-            "description": "why start unrequested"
-          },
-          "attachments": {
-            "type": "array",
-            "maxItems": 8,
-            "items": {
-              "type": "string"
-            },
-            "description": "abs file paths"
-          },
+          "continues": {"type": "string", "description": "original todo id; needs continues_why"},
+          "scope_revision": {"type": "string", "description": "exact task_scope revision"},
+          "continues_why": {"type": "string", "description": "one-line reason"},
+          "distinct_from": {"type": "array", "items": {"type": "object", "required": ["todo_id", "reason"], "additionalProperties": false, "properties": {"todo_id": {"type": "string"}, "reason": {"type": "string", "minLength": 1}}}, "description": "why each open todo differs"},
+          "started_why": {"type": "string", "description": "why start unrequested"},
+          "attachments": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "abs file paths"},
           "expect_minutes": {
             "type": "integer",
             "minimum": 0,
@@ -249,7 +193,7 @@ Plan multi-step work. Main/lead, readonly, user_requested and preapproved tasks 
           },
           "mask": {
             "type": "string",
-            "description": "agent mask id"
+            "description": "mask id from agent_masks; required when masks exist (pick by description)"
           },
           "speed": {
             "type": "string",

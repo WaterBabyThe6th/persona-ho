@@ -14,7 +14,7 @@ Start a separate coding Agent for part of your current supervised task, on your 
     },
     "mask": {
       "type": "string",
-      "description": "Optional agent mask id (from agent_masks) to configure launcher, model, effort, instructions and skills; a read-only parent still stays read-only"
+      "description": "Agent mask id (from agent_masks); required when masks exist — pick by description (omit only when no masks are configured); a read-only parent still stays read-only"
     }
   },
   "required": ["title", "prompt"],

@@ -157,11 +157,16 @@ describe("NewAgent masks integration", () => {
     act(() => root.render(<NewAgent open onClose={onClose} />));
     await flush();
 
-    // Mask picker is visible with both masks
+    // 面具选择器展示两个面具，芯片 title 透出 description，且未选时显示按描述挑选的引导提示
     const picker = document.body.querySelector('[data-testid="new-agent-masks"]')!;
     expect(picker).not.toBeNull();
-    expect(picker.querySelector('[data-mask-chip="auditor"]')?.textContent).toContain("Security Auditor");
-    expect(picker.querySelector('[data-mask-chip="fast-coder"]')?.textContent).toContain("Fast Coder");
+    const auditorChip = picker.querySelector('[data-mask-chip="auditor"]');
+    const coderChip = picker.querySelector('[data-mask-chip="fast-coder"]');
+    expect(auditorChip?.textContent).toContain("Security Auditor");
+    expect(auditorChip?.getAttribute("title")).toBe("Read-only security audit preset");
+    expect(coderChip?.textContent).toContain("Fast Coder");
+    expect(coderChip?.getAttribute("title")).toBe("Quick implementation helper");
+    expect(document.body.querySelector('[data-testid="new-agent-mask-hint"]')?.textContent).toContain(t("agent-masks.picker_hint"));
     expect(document.body.querySelector('[data-testid="new-agent-active-mask"]')).toBeNull();
 
     // Clicking Security Auditor wears it and applies its settings (readonly -> plan)
@@ -170,6 +175,7 @@ describe("NewAgent masks integration", () => {
     });
     await flush();
 
+    expect(document.body.querySelector('[data-testid="new-agent-mask-hint"]')).toBeNull();
     const activeBanner = document.body.querySelector('[data-testid="new-agent-active-mask"]')!;
     expect(activeBanner).not.toBeNull();
     expect(activeBanner.textContent).toContain(t("agent-masks.wearing_mask", { name: "Security Auditor" }));
@@ -186,6 +192,7 @@ describe("NewAgent masks integration", () => {
     });
     await flush();
     expect(document.body.querySelector('[data-testid="new-agent-active-mask"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="new-agent-mask-hint"]')).not.toBeNull();
 
     // Re-select Security Auditor and launch
     act(() => {
@@ -250,5 +257,37 @@ describe("NewAgent masks integration", () => {
     await flush();
 
     expect(document.body.querySelector('[data-testid="new-agent-masks"]')).toBeNull();
+  });
+
+  it("allows starting without mask when instance has zero masks configured", async () => {
+    const sessionPosts: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const path = new URL(url, "http://hub.example.com").pathname;
+        if (path === "/api/v1/agent-masks") return json({ masks: [] });
+        if (path === "/api/v1/sessions" && init?.method === "POST") {
+          sessionPosts.push(JSON.parse(String(init.body)));
+          return json({ session: { session_id: "s-zero", machine_id: "m1" } });
+        }
+        if (url.includes("/dirs?")) return json({ path: "/code/app", entries: [] });
+        return json({});
+      }),
+    );
+
+    act(() => root.render(<NewAgent open onClose={() => {}} />));
+    await flush();
+
+    expect(document.body.querySelector('[data-testid="new-agent-masks"]')).toBeNull();
+    const startBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === t("newagent.start"),
+    )!;
+    expect(startBtn.disabled).toBe(false);
+    act(() => startBtn.click());
+    await vi.waitFor(() => {
+      expect(sessionPosts).toHaveLength(1);
+    });
+    expect(sessionPosts[0]).not.toHaveProperty("mask");
   });
 });

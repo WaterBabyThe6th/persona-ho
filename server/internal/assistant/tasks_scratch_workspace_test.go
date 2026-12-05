@@ -415,7 +415,6 @@ func TestTaskWorkspaceScratchFlexibleHealthDetour(t *testing.T) {
 		Machine:       "l4",
 		MachinePolicy: machineFlexible,
 		Launcher:      "work",
-		Role:          "worker",
 		Workspace:     &TaskWorkspace{Mode: workspaceScratch},
 	}
 	moved := s.healthyPlace(ctx, &task)

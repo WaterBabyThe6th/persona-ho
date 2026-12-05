@@ -93,6 +93,7 @@
   "retry": "重试",
   "picker_label": "人格面具",
   "picker_manage": "管理",
+  "picker_hint": "可根据各面具描述选择合适角色，或留空使用默认配置。",
   "wearing_mask": "已佩戴面具：{name}",
   "clear_mask": "取消佩戴"
 }

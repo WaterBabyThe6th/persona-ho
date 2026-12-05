@@ -1,7 +1,7 @@
 [
   {
     "name": "task_plan",
-    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nDelegate part of your work to child Agents: each task starts a new coding agent beneath your task/session immediately, with no card for the user to start it. Child tasks belong to your scope (todo_id is refused; at most 8 open direct children at a time; nesting is capped by max_depth=8). Prefer completing well-scoped work directly and pick an appropriate mask via agent_masks when delegating. A child that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the child where you run. Child reports, stops, stalls, reviews, and escalated decisions reach you in a \"Persona · supervision\" message; your own reports go to your supervisor. Give each child done_when and review it with task_review when its supervision message arrives. Returns at once with each child's to-do and depth; it does not confirm the agent started.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nDelegate part of your work to child Agents: each task starts a new coding agent beneath your task/session immediately, with no card for the user to start it. Child tasks belong to your scope (todo_id is refused; at most 8 open direct children at a time; nesting is capped by max_depth=8). Prefer completing well-scoped work directly. When masks exist in this instance, pick the best mask via agent_masks by its description (omit mask only when no masks are configured). A child that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the child where you run. Child reports, stops, stalls, reviews, and escalated decisions reach you in a \"Persona · supervision\" message; your own reports go to your supervisor. Give each child done_when and review it with task_review when its supervision message arrives. Returns at once with each child's to-do and depth; it does not confirm the agent started.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -64,7 +64,7 @@
               },
               "mask": {
                 "type": "string",
-                "description": "agent mask id (from agent_masks); explicit options override it"
+                "description": "agent mask id (from agent_masks); required when masks exist — pick by description; explicit options override it"
               },
               "speed": {
                 "type": "string",

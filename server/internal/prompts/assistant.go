@@ -364,13 +364,20 @@ type SnapshotTier struct {
 	Aliases                                                           []string
 }
 
+// SnapshotAgentMask 是动态快照中展示的轻量人格面具摘要（按 description 挑选）。
+type SnapshotAgentMask struct {
+	ID, Name, Description string
+}
+
 // Snapshot is the live context a starting assistant gets in its system prompt.
 type Snapshot struct {
 	SourceSyncHeading  string
 	SourceSync         []string
-	ModelProfile       *SnapshotProfile // nil: none in use; always refreshed outside the cached sources
-	DefaultCodingAgent string           // resolved Coding (agent.new) launcher/provider summary for main chat dispatch
-	Now                time.Time        // in the user's zone
+	ModelProfile       *SnapshotProfile    // nil: none in use; always refreshed outside the cached sources
+	DefaultCodingAgent string              // resolved Coding (agent.new) launcher/provider summary for main chat dispatch
+	AgentMasks         []SnapshotAgentMask // 已配置的人格面具摘要；零面具时为空且不输出
+	AgentMasksTotal    int                 // 实例中全部可用人格面具数量
+	Now                time.Time           // in the user's zone
 	Zone               string
 	Machines           []SnapshotMachine
 	Needs, Unread      []SnapshotAgent
@@ -438,7 +445,7 @@ type Snapshot struct {
 // and count with where to see the rows (a tool, or the App for Inbox follow-ups), never as empty: the node sends only
 // what changed, so a section that went missing would read as gone, and one rendered without its items as "none".
 type SnapshotOmit struct {
-	Notified, Waiting, Routines, Following, Followups, Asked, KB, Unaccepted, OpenTodos, Tasks, Approvals bool
+	Notified, Waiting, Routines, Following, Followups, Asked, KB, Unaccepted, OpenTodos, Tasks, Approvals, AgentMasks bool
 }
 
 // SnapshotCut is the line a snapshot cut short ends with (assistant/snapshot_cut).

@@ -127,12 +127,13 @@ func (s *Service) lockTaskSpace(root string) func() {
 	return lock.Unlock
 }
 
+// taskSpaceRoot 返回任务工作区的根任务 ID：子任务归入父任务根，顶层计划任务（非 task_spawn）以自身 TodoID 为根。
 func taskSpaceRoot(t PlanTask) string {
 	switch {
-	case t.Role == roleLeader && t.Parent == "":
-		return t.TodoID
 	case t.Parent != "":
 		return t.Parent
+	case t.TodoID != "" && t.spawnParentSession == "":
+		return t.TodoID
 	default:
 		return ""
 	}
@@ -162,7 +163,7 @@ func (s *Service) withTaskSpaceStart(ctx context.Context, t PlanTask, m Device, 
 	unlock := s.lockTaskSpace(root)
 	space, ok := s.taskSpaceOf(ctx, root)
 	sameHost := ok && s.canonical(space.Machine) == s.canonical(m.ID) && cmp.Or(space.Host, proto.EngineHerdr) == host
-	if t.Role == roleLeader && t.Parent == "" {
+	if t.Parent == "" && t.TodoID != "" && t.spawnParentSession == "" {
 		if !sameHost {
 			space = taskSpace{Machine: s.canonical(m.ID), Host: host, Label: taskSpaceLabel(t.Title, root)}
 			if err := s.putTaskSpace(ctx, root, space); err != nil {
@@ -201,10 +202,9 @@ func (s *Service) withTaskSpaceStart(ctx context.Context, t PlanTask, m Device, 
 	return context.WithValue(ctx, taskSpaceCallKey{}, taskSpaceCall{root: root, held: true}), unlock, nil
 }
 
-// taskWorktreeKind preserves an explicit engine and lets workers on the leader's machine
-// inherit its Orca worktree, even when that machine defaults to a different engine.
+// taskWorktreeKind 保留显式引擎选择（含计划预检阶段），并让同机子任务继承父任务的 Orca 工作树。
 func (s *Service) taskWorktreeKind(ctx context.Context, t *PlanTask) string {
-	if (t.Role == roleLeader || t.Parent != "") && (t.Host == proto.EngineOrca || t.Host == proto.EngineHerdr) {
+	if t.spawnParentSession == "" && (t.Host == proto.EngineOrca || t.Host == proto.EngineHerdr) {
 		return t.Host
 	}
 	if t.Parent != "" && t.Host == "" && !t.backendWorkspace() {
@@ -225,7 +225,7 @@ func (s *Service) taskCheckoutOnly(ctx context.Context, t *PlanTask, kind string
 		return false
 	}
 	host := taskPlacementHost(m, cmp.Or(kind, t.Host))
-	if t.Role == roleLeader && t.Parent == "" {
+	if t.Parent == "" && t.TodoID != "" && t.spawnParentSession == "" {
 		return host == proto.EngineHerdr
 	}
 	space, ok := s.taskSpaceOf(ctx, root)

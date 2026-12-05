@@ -21,20 +21,17 @@ import (
 
 var planIDRe = regexp.MustCompile(`plan_[0-9a-f]+`)
 
-// leaderPlanArgs is a main-conversation task_plan for one writable task leader.
-func leaderPlanArgs(role string) json.RawMessage {
-	task := map[string]any{"title": "拆开做登录改造", "prompt": "把登录改造拆成几块交给 worker 做", "machine": "box", "cwd": "/code/app",
-		"readonly": false, "permission": "bypassPermissions", "why": "这个仓库在 box 上", "done_when": []string{"所有 worker 的改动合进一个 PR"}}
-	if role != "" {
-		task["role"] = role
-	}
+// leaderPlanArgs 构造主对话发起顶层任务（无废弃 role 字段）的 task_plan 参数。
+func leaderPlanArgs(_ string) json.RawMessage {
+	task := map[string]any{"title": "拆开做登录改造", "prompt": "把登录改造拆成几块交给子 Agent 做", "machine": "box", "cwd": "/code/app",
+		"readonly": false, "permission": "bypassPermissions", "why": "这个仓库在 box 上", "done_when": []string{"所有子任务改动合进一个 PR"}}
 	raw, _ := json.Marshal(map[string]any{"tasks": []any{task}})
 	return raw
 }
 
-// workerArgs is a task leader's task_plan of one worker.
+// workerArgs 构造父 Agent 派发子任务（无废弃 role 字段）的 task_plan 参数。
 func workerArgs(extra map[string]any) json.RawMessage {
-	task := map[string]any{"title": "改登录页", "prompt": "只改登录页的布局，补测试", "role": "worker", "readonly": false, "permission": "bypassPermissions",
+	task := map[string]any{"title": "改登录页", "prompt": "只改登录页的布局，补测试", "readonly": false, "permission": "bypassPermissions",
 		"done_when": []string{"登录页布局改好", "测试通过"}}
 	for k, v := range extra {
 		task[k] = v
@@ -158,8 +155,8 @@ func TestTaskLeaderGetsRestrictedTaskPlanAndWorkersDoNot(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
 	todo := startTaskLeader(t, s, f)
-	if a := todo.Agents[0]; a.Source != sourceLeader || a.SessionID != "s1" || a.MachineID != "box" {
-		t.Fatalf("the leader's link: %+v", a)
+	if a := todo.Agents[0]; a.Source != "manual" || a.SessionID != "s1" || a.MachineID != "box" {
+		t.Fatalf("top-level task agent link: %+v", a)
 	}
 	if v := todo.Supervision; v == nil || v.Supervisor != "conv1" {
 		t.Fatalf("the leader's own task is supervised by the conversation that handed it out: %+v", v)
@@ -480,25 +477,22 @@ func TestTaskPlanRoleFromAnyConversation(t *testing.T) {
 	if v := todo.Supervision; v == nil || v.Supervisor != "conv2" || todo.Origin != "conv2" {
 		t.Fatalf("live side conversation does not supervise its own leader: %+v (origin %q)", todo.Supervision, todo.Origin)
 	}
-	if a := todo.Agents[0]; a.Source != sourceLeader || a.SessionID != "s1" || a.MachineID != "box" {
-		t.Fatalf("the leader's link: %+v", a)
+	if a := todo.Agents[0]; a.Source != "manual" || a.SessionID != "s1" || a.MachineID != "box" {
+		t.Fatalf("the top-level task's link: %+v", a)
 	}
-	if _, err := s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("boss")); err == nil || !strings.Contains(err.Error(), `"boss" is not one`) {
-		t.Fatalf("a made-up role: %v", err)
-	}
-	res, err = s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("leader"))
+	res, err = s.toolTaskPlan(ctx, "conv1", leaderPlanArgs(""))
 	if err != nil {
-		t.Fatalf("the main conversation's leader: %v", err)
+		t.Fatalf("the main conversation's task: %v", err)
 	}
-	// A client's edit on the card can change what the user may, never the role.
+	// 卡片编辑不能篡改服务端归属字段（如 Parent）。
 	p, err := s.loadPlan(ctx, planIDRe.FindString(res))
 	if err != nil {
 		t.Fatal(err)
 	}
 	task := p.Tasks[0]
-	applyPlanEdit(&task, PlanTask{Role: "", Parent: "todo_x", Machine: "box"})
-	if task.Role != roleLeader || task.Parent != "" {
-		t.Fatalf("an edit changed the role or the parent: %+v", task)
+	applyPlanEdit(&task, PlanTask{Parent: "todo_x", Machine: "box"})
+	if task.Parent != "" {
+		t.Fatalf("an edit changed the parent: %+v", task)
 	}
 }
 
@@ -675,7 +669,7 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 	hub.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle},
 		proto.Session{SessionID: worker, MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusWorking})
 	lead, agent, ok := restarted.leaderTask(ctx, "box", "s1")
-	if !ok || lead.ID != todo.ID || agent.Source != sourceLeader {
+	if !ok || lead.ID != todo.ID || agent.Source != "manual" {
 		t.Fatalf("the leader after a restart: %+v %+v %v", lead, agent, ok)
 	}
 	if got := leaderToolNames(restarted.sessionMCPTools(ctx, "box", "s1", false, false)); !slices.Contains(got, "task_plan") {
@@ -699,14 +693,14 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 	if got := hub.notices(); len(got) != 0 {
 		t.Fatalf("the main conversation was told: %q", got)
 	}
-	// The saved plans keep the role and the parent, so starting a task again (a retry) links the same way.
-	if p, err := restarted.loadPlan(ctx, todo.PlanID); err != nil || p.Tasks[0].Role != roleLeader || p.Tasks[0].Parent != "" {
-		t.Fatalf("the leader's plan after a restart: %+v %v", p, err)
+	// 重启后计划保留 Parent 关联，重试链接保持一致。
+	if p, err := restarted.loadPlan(ctx, todo.PlanID); err != nil || p.Tasks[0].Parent != "" {
+		t.Fatalf("the top-level plan after a restart: %+v %v", p, err)
 	}
-	if p, err := restarted.loadPlan(ctx, w.PlanID); err != nil || p.Conversation != "box/s1" || p.Tasks[0].Role != "worker" || p.Tasks[0].Parent != todo.ID {
-		t.Fatalf("the worker's plan after a restart: %+v %v", p, err)
+	if p, err := restarted.loadPlan(ctx, w.PlanID); err != nil || p.Conversation != "box/s1" || p.Tasks[0].Parent != todo.ID {
+		t.Fatalf("the child plan after a restart: %+v %v", p, err)
 	}
-	// And in the rows the link is read from:
+	// 顶层任务链接为 manual/，子任务链接为 worker/<parent_todo_id>。
 	rows, err := database.ListAllTodoAgents(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -715,7 +709,7 @@ func TestTaskLeaderSurvivesARestart(t *testing.T) {
 	for _, r := range rows {
 		kinds[r.SessionID] = r.Source + "/" + r.Via
 	}
-	if kinds["s1"] != "leader/" || kinds[worker] != "worker/"+todo.ID {
+	if kinds["s1"] != "manual/" || kinds[worker] != "worker/"+todo.ID {
 		t.Fatalf("todo_agents: %v", kinds)
 	}
 }
@@ -760,7 +754,7 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	}
 	cursor := before["revision"].(string)
 	_, changed := s.mcpChanges.snapshot()
-	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID, Role: roleLeader}, "box", "sx", false); err != nil {
+	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID}, "box", "sx", false); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -1151,7 +1145,7 @@ func TestTaskLeaderUnderALeaderConversation(t *testing.T) {
 	}
 	waitFor(t, "the leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	todo := onlyTodo(s)
-	if v := todo.Supervision; v == nil || v.Supervisor != "lead1" || todo.Agents[0].Source != sourceLeader {
+	if v := todo.Supervision; v == nil || v.Supervisor != "lead1" || todo.Agents[0].Source != "manual" {
 		t.Fatalf("the task leader's task: %+v %+v", todo.Supervision, todo.Agents)
 	}
 	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
@@ -1800,7 +1794,7 @@ func TestHealthDetourAllowsLegacyWorkTrustForTaskLeaders(t *testing.T) {
 	blockWorkLauncher(s, "l4")
 	failWorkLauncherCheck(s, "server") // box is the only healthy alternative
 	ctx := context.Background()
-	leader := PlanTask{Title: "L", Machine: "l4", Cwd: "~/code/app", Launcher: "work", MachinePolicy: machineFlexible, Role: roleLeader}
+	leader := PlanTask{Title: "L", Machine: "l4", Cwd: "~/code/app", Launcher: "work", MachinePolicy: machineFlexible}
 	if !s.healthyPlace(ctx, &leader) || leader.Machine != "box" {
 		t.Fatalf("a task leader was not moved to legacy work-trust computer: %+v", leader)
 	}

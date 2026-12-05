@@ -2,15 +2,14 @@ package assistant
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// 收编任意编程 Agent 后不再区分 role="leader"，统一以 manual 绑定且直接具备 task_plan / task_review 委派能力。
 func TestAdoptTaskLeader(t *testing.T) {
 	for _, tc := range []struct{ agent, caller string }{
 		{"claude", "conv1"}, {"codex", "lead0001"},
@@ -20,27 +19,17 @@ func TestAdoptTaskLeader(t *testing.T) {
 			c := boxAgent("external1")
 			c.Cwd, c.Agent, c.PaneID = "/code/app", tc.agent, "w1:p1"
 			s, f := leadTakeEnv(t, c)
-			const exe = "/opt/task tools/persona-node"
-			s.hub = &taskHandoffTestHub{fakeHub: f, info: map[string]proto.NodeInfo{"box": {Executable: exe}}}
-			args := map[string]any{"machine": "box", "session_id": c.SessionID, "role": "leader", "done_when": []string{"checks pass"}}
+			args := map[string]any{"machine": "box", "session_id": c.SessionID, "done_when": []string{"checks pass"}}
 			res, err := runJSON(t, s, tc.caller, "agent_supervise", args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			task := onlyTodo(s)
-			if len(task.Agents) != 1 || task.Agents[0].Source != sourceLeader || task.Supervision.Supervisor != tc.caller || !strings.Contains(res, task.ID) {
+			if len(task.Agents) != 1 || task.Agents[0].Source != "manual" || task.Supervision.Supervisor != tc.caller || !strings.Contains(res, task.ID) {
 				t.Fatalf("adoption: %s, %+v", res, task)
 			}
-			if len(f.sentOnce) != 1 || f.sentOnce[0]["session_id"] != c.SessionID {
-				t.Fatalf("leader note delivery: %+v", f.sentOnce)
-			}
-			note := f.sentOnce[0]["text"].(string)
-			terminal := tc.agent == "codex"
-			if !strings.Contains(note, prompts.RenderTaskLeader(prompts.TaskLeader{Terminal: terminal})) {
-				t.Fatalf("leader instructions: %q", note)
-			}
-			if path := taskHandoffTestExecutable(t, note); terminal && path != exe || !terminal && path != "" {
-				t.Fatalf("executable: %q", path)
+			if len(f.sentOnce) != 0 {
+				t.Fatalf("unexpected legacy leader note delivery: %+v", f.sentOnce)
 			}
 			names := leaderToolNames(s.sessionMCPTools(ctx, "box", c.SessionID, false, false))
 			if !slices.Contains(names, "task_plan") || !slices.Contains(names, "task_review") {
@@ -53,7 +42,7 @@ func TestAdoptTaskLeader(t *testing.T) {
 				t.Fatalf("plan: %+v", res)
 			}
 			var worker Todo
-			waitFor(t, "the adopted leader's worker", func() bool {
+			waitFor(t, "the adopted agent's child", func() bool {
 				rows := todosOpenedBy(s, "box/"+c.SessionID)
 				if len(rows) != 1 || len(rows[0].Agents) != 1 {
 					return false
@@ -63,7 +52,7 @@ func TestAdoptTaskLeader(t *testing.T) {
 			})
 			w := worker.Agents[0]
 			if w.Source != sourceWorker || w.Via != task.ID || worker.Supervision.Supervisor != "box/"+c.SessionID {
-				t.Fatalf("worker: %+v", worker)
+				t.Fatalf("child: %+v", worker)
 			}
 			if res := call(w.SessionID, "task_plan", workerArgs(map[string]any{"title": "补登录单测", "prompt": "补齐登录单测", "done_when": []string{"单测通过"}})); res.IsError || !strings.Contains(res.Content[0].Text, "depth=3") {
 				t.Fatalf("child delegated depth 3: %+v", res)
@@ -78,15 +67,11 @@ func TestAdoptTaskLeader(t *testing.T) {
 
 func TestAdoptTaskLeaderRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name, caller, role, owner, reason string
-		noCriteria                        bool
+		name, caller, owner, reason string
 	}{
-		{name: "blank criteria", caller: "lead0001", role: "leader", noCriteria: true, reason: "done_when"},
-		{name: "unsupported role", caller: "conv1", role: "manager", reason: "role"},
-		{name: "side conversation", caller: "side0001", role: "leader", reason: "only the main conversation and a direction's lead"},
-		{name: "main taking another task", caller: "conv1", role: "leader", owner: "lead0001", reason: "another conversation"},
-		{name: "lead taking another task", caller: "lead0001", role: "leader", owner: "conv1", reason: "stays theirs"},
-		{name: "open worker", caller: "conv1", role: "leader", owner: "conv1", reason: "already works on open task"},
+		{name: "side conversation", caller: "side0001", reason: "only the main conversation and a direction's lead"},
+		{name: "main taking another task", caller: "conv1", owner: "lead0001", reason: "another conversation"},
+		{name: "lead taking another task", caller: "lead0001", owner: "conv1", reason: "stays theirs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := boxAgent("external1")
@@ -95,10 +80,7 @@ func TestAdoptTaskLeaderRefusals(t *testing.T) {
 				onBoxTask(t, s, c.SessionID, tc.owner, false, "original scope")
 			}
 			before := todoCount(s)
-			args := map[string]any{"machine": "box", "session_id": c.SessionID, "role": tc.role, "done_when": []string{"new scope"}}
-			if tc.noCriteria {
-				args["done_when"] = []string{"   "}
-			}
+			args := map[string]any{"machine": "box", "session_id": c.SessionID, "done_when": []string{"new scope"}}
 			if _, err := runJSON(t, s, tc.caller, "agent_supervise", args); err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("want %q, got %v", tc.reason, err)
 			}
@@ -119,12 +101,12 @@ func TestAdoptTaskLeaderAllowsLegacyWorkMachine(t *testing.T) {
 	c := boxAgent("external1")
 	s, f := leadTakeEnv(t, c)
 	f.hello.Assistant.WorkMachines = []string{"box"}
-	res, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID, "role": "leader", "done_when": []string{"checks pass"}})
+	res, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID, "done_when": []string{"checks pass"}})
 	if err != nil {
-		t.Fatalf("leader adoption on legacy work machine: %s %v", res, err)
+		t.Fatalf("adoption on legacy work machine: %s %v", res, err)
 	}
-	if todoCount(s) != 1 || len(sentOnce(f)) == 0 {
-		t.Fatalf("leader adoption did not open task or notify leader: todos=%d sent=%d", todoCount(s), len(sentOnce(f)))
+	if todoCount(s) != 1 {
+		t.Fatalf("adoption did not open task: todos=%d", todoCount(s))
 	}
 }
 
@@ -133,31 +115,11 @@ func TestAdoptWithoutRoleKeepsWorker(t *testing.T) {
 	s, f := leadTakeEnv(t, c)
 	res, err := runJSON(t, s, "conv1", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID})
 	if err != nil || !strings.Contains(res, "agent was not told") {
-		t.Fatalf("worker adoption: %s %v", res, err)
+		t.Fatalf("adoption: %s %v", res, err)
 	}
 	task := onlyTodo(s)
 	if task.Agents[0].Source != "manual" || len(sentOnce(f)) != 0 || len(sentToAgent(f)) != 0 {
 		t.Fatalf("ordinary adoption: %+v", task)
-	}
-}
-
-func TestAdoptTaskLeaderRetriesNoteOnSameTask(t *testing.T) {
-	c := boxAgent("external1")
-	s, f := leadTakeEnv(t, c)
-	args := map[string]any{"machine": "box", "session_id": c.SessionID, "role": "leader", "done_when": []string{"checks pass"}}
-	f.failSendOnce = map[string]error{"box/" + c.SessionID: errors.New("machine offline")}
-	_, err := runJSON(t, s, "conv1", "agent_supervise", args)
-	task := onlyTodo(s)
-	if err == nil || !strings.Contains(err.Error(), task.ID) || !strings.Contains(err.Error(), "machine offline") {
-		t.Fatalf("delivery failure: %v", err)
-	}
-	delete(f.failSendOnce, "box/"+c.SessionID)
-	if _, err := runJSON(t, s, "conv1", "agent_supervise", args); err != nil {
-		t.Fatal(err)
-	}
-	ids := sentOnce(f)
-	if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] || todoCount(s) != 1 || onlyTodo(s).ID != task.ID {
-		t.Fatalf("retry: %v, %+v", ids, onlyTodo(s))
 	}
 }
 

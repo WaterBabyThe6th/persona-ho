@@ -169,8 +169,8 @@ func TestTaskLeaderAndWorkerAgentKindsComeFromTheirOwnStarts(t *testing.T) {
 	}
 	waitFor(t, "the leader's link", func() bool { return len(onlyTodo(s).Agents) == 1 })
 	leader := onlyTodo(s)
-	if a := leader.Agents[0]; a.Source != sourceLeader || a.Agent != "codex" {
-		t.Errorf("leader link = %+v, want source leader and start answer codex", a)
+	if a := leader.Agents[0]; a.Source != "manual" || a.Agent != "codex" {
+		t.Errorf("top-level task link = %+v, want source manual and start answer codex", a)
 	}
 
 	worker := planWorker(t, s, f, map[string]any{"launcher": "gemini-worker", "model": "worker-model"})

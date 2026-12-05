@@ -59,10 +59,8 @@ export interface PlanTask {
   model?: string;
   /** An Agent preset (#2225): a tier of the model profile in use, resolved when the task starts. */
   tier?: string;
-  /** Optional Agent Mask ID or name selected for this task. */
+  /** 任务指派的人格面具 ID（存在面具时按 description 挑选）。 */
   mask?: string;
-  /** Optional legacy/generalized Agent role label; omitted by default. */
-  role?: string;
   permission?: string;
   /** The agent starts with Claude Code's ultracode on (#12). On start, `true` / `false` overrides it; left out, the hub keeps the assistant's choice. */
   ultracode?: boolean;

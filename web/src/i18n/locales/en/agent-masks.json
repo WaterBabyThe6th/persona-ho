@@ -95,6 +95,7 @@
   "retry": "Retry",
   "picker_label": "Agent Mask",
   "picker_manage": "Manage",
+  "picker_hint": "Pick a mask by its description for this task, or leave unset to use default settings.",
   "wearing_mask": "Wearing mask: {name}",
   "clear_mask": "Clear"
 }
