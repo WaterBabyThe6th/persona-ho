@@ -390,6 +390,9 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		}
 		out, err := s.mailAttachment(ctx, machine, p)
 		return out, true, err
+	case "operator.authorize":
+		out, err := s.handleOperatorAuthorize(ctx, machine, params)
+		return out, true, err
 	case assistantwire.NodeMCPTools:
 		ctx = withToolSet(ctx, params) // a narrower set the process asks for (supervise_round.go)
 		var p assistantwire.MCPToolsQuery
@@ -398,6 +401,9 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		}
 		session := p.SessionID.String()
 		ctx = withNodeCallerCwd(ctx, machine, session, p.CallerCwd)
+		ctx = withOperatorCaller(ctx, p.Operator)
+		ctx = withToolChannel(ctx, p.Channel)
+		ctx = withSandboxReadonly(ctx, p.SandboxReadonly)
 		if p.VisibilityOnly {
 			decision := s.toolVisibilityDecision(ctx, machine, session, false)
 			return assistantwire.MCPToolsReply{ToolVisibility: &decision}, true, nil
@@ -438,6 +444,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			Origin           string                 `json:"origin"` // the node's attested origin, including during assistant startup
 			Assistant        bool                   `json:"assistant"`
 			Guest            bool                   `json:"guest"`
+			Operator         bool                   `json:"operator"`
 			WaitUpdates      bool                   `json:"wait_updates"`
 			CallID           json.RawMessage        `json:"call_id"`
 			SourcePermission proto.SourcePermission `json:"source_permission"`
@@ -449,6 +456,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return nil, true, err
 		}
 		ctx = withNodeCallerCwd(ctx, machine, p.SessionID, p.CallerCwd)
+		ctx = withOperatorCaller(ctx, p.Operator)
 		ctx = devicewire.WithSourcePermission(ctx, proto.SourcePermission{})
 		if p.SourcePermission.Matches(p.SessionID, p.Name, p.Args) {
 			ctx = devicewire.WithSourcePermission(ctx, p.SourcePermission)

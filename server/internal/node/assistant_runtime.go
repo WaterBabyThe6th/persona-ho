@@ -491,6 +491,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			st.TaskExecution = strict
 		}
 		n.state.put(id, st)
+		n.reconcileRuntimeSessionPIDs(h)
 	}
 	if !deferOriginPersist {
 		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)

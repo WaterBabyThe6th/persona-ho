@@ -2,22 +2,35 @@ package node
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A local runtime can give its provider process a narrowly scoped MCP ticket.
-// Providers discover tools during startup. Calls require a session owned by
-// the runtime that issued the ticket.
+const (
+	a2aMemTokenTTL  = 24 * time.Hour
+	a2aMemTokenMax  = 4096
+	a2aMemTokenSize = 32 // 256-bit CSPRNG opaque token
+)
+
+// a2aMemToken 是纯内存签发的 A2A 窄作用域临时票据（永不落盘，彻底废弃静态 launch.key HMAC）。
+type a2aMemToken struct {
+	runtimeID string
+	sessionID string
+	issuedAt  time.Time
+	expiresAt time.Time
+}
+
+// a2aMCPToken 为本地运行时签发一条绑定 (runtimeID, sessionID) 的纯内存 256-bit 随机 opaque 票据。
+// 重启即自动失效，且调用时必须同时匹配内核 peerPID 祖先链（防同 UID 离线伪造或跨树复用）。
 func (rh *RuntimeHost) a2aMCPToken(h *runtimeConn, params json.RawMessage) (any, error) {
 	var p struct {
 		SessionID string `json:"session_id"`
@@ -25,24 +38,68 @@ func (rh *RuntimeHost) a2aMCPToken(h *runtimeConn, params json.RawMessage) (any,
 	if h.isDaemon() || h.id() == "" || json.Unmarshal(params, &p) != nil || !runtimeIDRe.MatchString(p.SessionID) {
 		return nil, errors.New("A2A MCP requires a local runtime and a session ID")
 	}
-	token, err := a2aMCPDigest(h.id(), p.SessionID)
-	if err != nil {
+	raw := make([]byte, a2aMemTokenSize)
+	if _, err := rand.Read(raw); err != nil {
 		return nil, errors.New("A2A MCP authorization is unavailable")
 	}
-	return map[string]string{"token": h.id() + ":" + token}, nil
+	tok := hex.EncodeToString(raw)
+	now := time.Now()
+
+	rh.memTokensMu.Lock()
+	if rh.memTokens == nil {
+		rh.memTokens = map[string]a2aMemToken{}
+	}
+	for k, v := range rh.memTokens {
+		if !now.Before(v.expiresAt) {
+			delete(rh.memTokens, k)
+		}
+	}
+	if len(rh.memTokens) >= a2aMemTokenMax {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range rh.memTokens {
+			if oldestKey == "" || v.issuedAt.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.issuedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(rh.memTokens, oldestKey)
+		}
+	}
+	rh.memTokens[tok] = a2aMemToken{
+		runtimeID: h.id(),
+		sessionID: p.SessionID,
+		issuedAt:  now,
+		expiresAt: now.Add(a2aMemTokenTTL),
+	}
+	rh.memTokensMu.Unlock()
+
+	return map[string]string{"token": h.id() + ":" + tok}, nil
 }
 
-func a2aMCPDigest(runtimeID, sessionID string) (string, error) {
-	key, err := readLaunchKey(nodeclient.LaunchKeyPath())
-	if err != nil {
-		return "", err
+func (rh *RuntimeHost) verifyA2AMemToken(runtimeID, sessionID, token string) bool {
+	if rh == nil || runtimeID == "" || sessionID == "" || token == "" {
+		return false
 	}
-	mac := hmac.New(sha256.New, []byte(key))
-	_, _ = mac.Write([]byte("persona-runtime-a2a-v1\x00" + runtimeID + "\x00" + sessionID))
-	return hex.EncodeToString(mac.Sum(nil)), nil
+	now := time.Now()
+	rh.memTokensMu.Lock()
+	defer rh.memTokensMu.Unlock()
+	entry, ok := rh.memTokens[token]
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(rh.memTokens, token)
+		return false
+	}
+	return entry.runtimeID == runtimeID && entry.sessionID == sessionID
 }
 
 func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
+	return n.scopedA2AMCPConn(ctx, nil, req)
+}
+
+func (n *Node) scopedA2AMCPConn(ctx context.Context, c net.Conn, req sockRequest) any {
 	list := req.Kind == "mcp.tools"
 	unavailable := func() any {
 		if list {
@@ -51,11 +108,10 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 		return proto.TextResult("A2A requires the runtime to own this session", true)
 	}
 	runtimeID, token, ok := strings.Cut(req.A2AToken, ":")
-	if !ok || !runtimeIDRe.MatchString(runtimeID) || !runtimeIDRe.MatchString(req.SessionID) || n.runtimes == nil {
+	if !ok || !runtimeIDRe.MatchString(runtimeID) || !runtimeIDRe.MatchString(req.SessionID) || n.runtimes == nil || n.runtimeHost == nil {
 		return unavailable()
 	}
-	expected, err := a2aMCPDigest(runtimeID, req.SessionID)
-	if err != nil || !hmac.Equal([]byte(expected), []byte(token)) {
+	if !n.runtimeHost.verifyA2AMemToken(runtimeID, req.SessionID, token) {
 		return unavailable()
 	}
 	n.runtimes.mu.Lock()
@@ -67,6 +123,22 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 	}
 	if h == nil || n.peer == nil || h.isDaemon() || owner != h && (known || !list) {
 		return unavailable()
+	}
+	// 当可通过 SO_PEERCRED 获取对端 PID 且运行时已绑定宿主 PID 时，强校验调用进程位于签发运行时的进程树内。
+	if c != nil {
+		h.mu.Lock()
+		rtPID := h.pid
+		h.mu.Unlock()
+		if rtPID > 0 {
+			pid, err := peerPID(c)
+			if err != nil && !errors.Is(err, errNoPeer) {
+				return unavailable()
+			}
+			if err == nil && !slices.Contains(lineage(pid, parentPID), rtPID) {
+				n.logf("scopedA2AMCP: peer pid %d is outside runtime %s (pid %d) tree: refused", pid, runtimeID, rtPID)
+				return unavailable()
+			}
+		}
 	}
 	guest := req.Guest || n.guestOf(req.SessionID) != nil
 	if list {

@@ -331,6 +331,12 @@ type Settings struct {
 	// LoadAllTools: every Persona tool of an assistant conversation is loaded up front, as before #7317. nil is off
 	// (the default): only the frequently used ones are, the rest wait behind ToolSearch (tool_loading.go).
 	LoadAllTools *bool `json:"load_all_tools,omitempty"`
+	// MCPSurfaceMode 控制节点 MCP tools/list 的暴露收口策略：
+	// "" / "auto"（默认）：当目标节点声明 cli_unified_v1 + session_pid_attest_v1 且非 Guest/只读沙箱/无 Shell 远程运行时，
+	//   Coding Agent 暴露 0 个 Persona MCP 工具、主会话仅保留 ask_user/notify_user/supervision_finish 3 项，其余全走统一 CLI；
+	//   未声明能力的旧节点自动平滑回退旧 MCP 面。
+	// "minimal"：强制收口最小 MCP 面；"legacy"：回退全量 MCP 面。
+	MCPSurfaceMode string `json:"mcp_surface_mode,omitempty"`
 	// NextSuggestions: chats that have no suggestion of their own (Persona's conversations, Codex and the other
 	// runtimes) get the next message suggested by the suggest.next model after a turn (#4644, suggest_next.go). nil is
 	// off (the default).

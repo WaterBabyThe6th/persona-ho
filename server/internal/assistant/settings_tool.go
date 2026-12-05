@@ -606,6 +606,11 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "true or false"},
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.loadAllTools(ctx)), nil },
 			set: s.setLoadAllTools},
+		{Setting: Setting{Key: "assistant.mcp_surface_mode", Title: "MCP tool surface mode", Actions: getSet,
+			About: "auto (the default): on nodes supporting cli_unified_v1 and session_pid_attest_v1, Coding Agents get 0 Persona MCP tools and Assistant chats keep only ask_user, notify_user and supervision_finish (everything else runs via the unified `persona` CLI); older nodes, Guest chats and read-only sandboxes fall back automatically. minimal: always use the minimal MCP surface. legacy: expose the legacy full MCP surface.",
+			Value: "auto, minimal, or legacy"},
+			get: func(ctx context.Context) (string, error) { return s.mcpSurfaceMode(ctx), nil },
+			set: s.setMCPSurfaceMode},
 		{Setting: Setting{Key: "assistant.agent_tasks", Title: "Every Agent Persona starts is a supervised task", Actions: getSet,
 			About: "off (the default): assistant-dispatched task_plan, agent_start and agent_send task work is still supervised by its planning lead or main. " +
 				"on: manually linked user to-dos and reporting-Agent compatibility are supervised too; an Agent opened by hand on the Agents " +

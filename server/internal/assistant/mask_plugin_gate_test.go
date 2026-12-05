@@ -273,3 +273,57 @@ func TestMaskPluginGateFailClosedOnStoreError(t *testing.T) {
 		t.Fatalf("cursor during store error = %q, want :plugins=err marker", cursor)
 	}
 }
+
+func TestMaskPluginGateCrossChecksAssistantFlagForMainSession(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	s := newTestService(t, f)
+	ext := &stubGatedExt{}
+	s.SetExtensions(ext)
+
+	// 创建带 release 插件的面具并绑定为主会话面具。
+	if _, err := s.createAgentMask(ctx, db.AgentMask{
+		ID:      "main-release",
+		Name:    "Main Release",
+		Plugins: []string{"release"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setSettings(t, s, func(v *Settings) {
+		v.MachineID = "server"
+		v.Main = "main-sess-01"
+		v.MainMask = "main-release"
+	})
+
+	// 1. 真正的助手调用方（assistant=true）允许看到并调用 release_status。
+	asstTools := s.sessionMCPTools(ctx, "server", "main-sess-01", true, false)
+	if !hasTool(asstTools, "release_status") {
+		t.Fatalf("assistant main session should see release_status")
+	}
+	if res := s.mcpCall(ctx, "server", "main-sess-01", "release_status", json.RawMessage(`{}`), true); res.IsError {
+		t.Fatalf("assistant main session call failed: %+v", res)
+	}
+
+	// 2. 防线 4：普通 Agent（assistant=false）借用主会话 ID 必须被双闸门硬拦截。
+	spoofTools := s.sessionMCPTools(ctx, "server", "main-sess-01", false, false)
+	if hasTool(spoofTools, "release_status") {
+		t.Fatalf("non-assistant caller borrowing main session ID must not see release_status")
+	}
+	before := ext.callCount("release_status")
+	if res := s.mcpCall(ctx, "server", "main-sess-01", "release_status", json.RawMessage(`{}`), false); !res.IsError {
+		t.Fatalf("non-assistant caller borrowing main session ID was allowed to call release_status: %+v", res)
+	}
+	if ext.callCount("release_status") != before {
+		t.Fatalf("spoofed non-assistant call reached extmgr")
+	}
+
+	// 3. 经手机确认授权的 Operator 允许通过门控（高危写操作由 extmgr 继续强制弹确认卡）。
+	opCtx := withOperatorCaller(ctx, true)
+	opTools := s.sessionMCPTools(opCtx, "server", "", true, false)
+	if !hasTool(opTools, "release_status") {
+		t.Fatalf("authorized operator should see release_status")
+	}
+	if res := s.mcpCall(opCtx, "server", "", "release_status", json.RawMessage(`{}`), true); res.IsError {
+		t.Fatalf("authorized operator call failed: %+v", res)
+	}
+}

@@ -162,6 +162,238 @@ func safeReadonlySegment(words []string, cwd string) bool {
 			}
 		}
 		return true
+	case "persona":
+		return safeReadonlyPersonaCLI(words[1:], cwd)
+	case "personad", "persona-node":
+		return safeReadonlyPersonadCLI(words[1:], cwd)
+	default:
+		return false
+	}
+}
+
+var readonlyPersonaTools = map[string]bool{
+	"report_to_supervisor": true,
+	"todo_decisions":       true,
+	"todo_list":            true,
+	"todo_get":             true,
+	"agent_masks":          true,
+	"agents_list":          true,
+	"agent_read":           true,
+	"kb_search":            true,
+	"kb_get":               true,
+	"kb_list":              true,
+	"kb_agent_search":      true,
+	"kb_agent_read":        true,
+	"kb_folder_search":     true,
+	"kb_folder_read":       true,
+	"a2a_sessions":         true,
+	"a2a_get":              true,
+	"a2a_read":             true,
+	"a2a_report":           true,
+	"release_status":       true,
+	"release_preflight":    true,
+	"resource_status":      true,
+	"resource_get":         true,
+	"task_list":            true,
+	"task_get":             true,
+	"task_scope":           true,
+	"task_gates":           true,
+	"task_links":           true,
+	"task_decisions":       true,
+	"repositories_list":    true,
+	"repository_get":       true,
+	"conversations_list":   true,
+	"conversation_read":    true,
+	"machines_list":        true,
+	"decisions_query":      true,
+	"rulebook_read":        true,
+}
+
+var readonlyPersonaGroupActions = map[string]map[string]bool{
+	"todo":     {"decisions": true, "list": true, "get": true},
+	"agent":    {"masks": true, "list": true, "read": true},
+	"kb":       {"search": true, "get": true, "list": true, "agent-search": true, "agent-read": true, "folder-search": true, "folder-read": true},
+	"a2a":      {"sessions": true, "get": true, "read": true, "report": true},
+	"release":  {"status": true, "preflight": true},
+	"resource": {"status": true, "get": true},
+	"task":     {"list": true, "get": true, "scope": true, "gates": true, "links": true, "decisions": true},
+	"repo":     {"list": true, "get": true},
+	"chat":     {"list": true, "read": true},
+	"machine":  {"list": true},
+	"decision": {"query": true},
+}
+
+func safeReadonlyPersonaArgs(args []string, cwd string) bool {
+	// 1. 前置全量无跳过扫描：严禁任何高危全局标志、`--` 或非法 `@<path>` 被前置 flag 的 `i++` 或 `continue` 跳过。
+	for _, a := range args {
+		if a == "--operator" || strings.HasPrefix(a, "--operator=") || a == "--" {
+			return false
+		}
+		if strings.HasPrefix(a, "@") {
+			if len(a) <= 1 || !safeReadonlyPath(strings.TrimPrefix(a, "@"), cwd) {
+				return false
+			}
+		}
+		if _, val, hasEq := strings.Cut(a, "="); hasEq && strings.HasPrefix(val, "@") {
+			if len(val) <= 1 || !safeReadonlyPath(strings.TrimPrefix(val, "@"), cwd) {
+				return false
+			}
+		}
+	}
+	// 2. 校验所有 `--*-file` / `--*_file` / `--file` 文件读取入口；禁止 `-` 或 `@` 开头的值充当路径参数。
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "--") {
+			flag, val, hasEq := strings.Cut(a, "=")
+			if strings.HasSuffix(flag, "-file") || strings.HasSuffix(flag, "_file") || flag == "--file" {
+				p := val
+				if !hasEq {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					p = args[i]
+				}
+				if strings.HasPrefix(p, "-") || strings.HasPrefix(p, "@") || !safeReadonlyPath(p, cwd) {
+					return false
+				}
+				continue
+			}
+		}
+	}
+	return true
+}
+
+// stripReadonlyPersonaGlobalFlags 按 toolcli/unified.go 相同顺序剥离前置 `--json`/`--format` 与后置 `--format`，
+// 且要求 `--format` 取值严格属于 `json` 或 `text`，彻底消除只读门禁与 CLI 解析器失同步。
+func stripReadonlyPersonaGlobalFlags(args []string) ([]string, bool) {
+	rest := make([]string, 0, len(args))
+	parsingGlobal := true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if parsingGlobal {
+			switch {
+			case a == "--json":
+				continue
+			case a == "--format":
+				if i+1 >= len(args) {
+					return nil, false
+				}
+				val := args[i+1]
+				if val != "json" && val != "text" {
+					return nil, false
+				}
+				i++
+				continue
+			case strings.HasPrefix(a, "--format="):
+				val := strings.TrimPrefix(a, "--format=")
+				if val != "json" && val != "text" {
+					return nil, false
+				}
+				continue
+			}
+			if !strings.HasPrefix(a, "-") || a == "-h" || a == "--help" {
+				parsingGlobal = false
+			}
+		}
+		rest = append(rest, a)
+	}
+	pos := make([]string, 0, len(rest))
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		if a == "--format" {
+			if i+1 >= len(rest) {
+				return nil, false
+			}
+			val := rest[i+1]
+			if val != "json" && val != "text" {
+				return nil, false
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--format=") {
+			val := strings.TrimPrefix(a, "--format=")
+			if val != "json" && val != "text" {
+				return nil, false
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return pos, true
+}
+
+func safeReadonlyPersonaCLI(args []string, cwd string) bool {
+	// 同时校验原始参数与全局标志剥离后的参数，彻底封堵任何解析器失同步。
+	if !safeReadonlyPersonaArgs(args, cwd) {
+		return false
+	}
+	pos, ok := stripReadonlyPersonaGlobalFlags(args)
+	if !ok || !safeReadonlyPersonaArgs(pos, cwd) {
+		return false
+	}
+	if len(pos) == 0 {
+		return true
+	}
+	first := strings.ReplaceAll(strings.ToLower(pos[0]), "_", "-")
+	switch first {
+	case "help", "tools", "-h", "--help":
+		return true
+	case "auth", "secret-store":
+		return false
+	case "report":
+		return true
+	case "call":
+		if len(pos) < 2 {
+			return false
+		}
+		if len(pos) >= 3 && (pos[2] == "--help" || pos[2] == "-h") {
+			return true
+		}
+		return readonlyPersonaTools[pos[1]]
+	case "tool":
+		return safeReadonlyPersonadCLI(pos, cwd)
+	}
+	if readonlyPersonaTools[pos[0]] {
+		return true
+	}
+	// 单参数仅当属于已知安全分组且不含 `_`（避免误放行如 `persona release_deploy` 的精确写工具名）时视为分组帮助。
+	if len(pos) == 1 {
+		return !strings.Contains(pos[0], "_") && readonlyPersonaGroupActions[first] != nil
+	}
+	// `-h` / `--help` 在 unified.go 中永不执行工具；`help` 仅对已知安全分组作为分组帮助放行。
+	if pos[1] == "-h" || pos[1] == "--help" {
+		return true
+	}
+	if pos[1] == "help" {
+		return !strings.Contains(pos[0], "_") && readonlyPersonaGroupActions[first] != nil
+	}
+	if len(pos) >= 3 && (pos[2] == "-h" || pos[2] == "--help") {
+		return true
+	}
+	action := strings.ReplaceAll(strings.ToLower(pos[1]), "_", "-")
+	return readonlyPersonaGroupActions[first][action]
+}
+
+func safeReadonlyPersonadCLI(args []string, cwd string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "cli":
+		return safeReadonlyPersonaCLI(args[1:], cwd)
+	case "tool":
+		if len(args) < 2 {
+			return false
+		}
+		if args[1] == "-h" || args[1] == "--help" || args[1] == "help" {
+			return true
+		}
+		if !safeReadonlyPersonaArgs(args[2:], cwd) {
+			return false
+		}
+		return readonlyPersonaTools[args[1]]
 	default:
 		return false
 	}

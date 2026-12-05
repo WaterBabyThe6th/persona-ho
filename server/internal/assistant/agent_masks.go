@@ -715,8 +715,15 @@ func (s *Service) effectiveSessionMask(ctx context.Context, machineID, sessionID
 	return mask, true
 }
 
-// effectiveSessionMaskChecked 解析会话生效面具并显式返回存储层错误，供权限双闸门实施 Fail-Closed 校验。
+// effectiveSessionMaskChecked 解析会话生效面具并显式返回存储层错误（用于只读展示路径，默认允许主会话配置）。
 func (s *Service) effectiveSessionMaskChecked(ctx context.Context, machineID, sessionID string) (db.AgentMask, bool, error) {
+	return s.effectiveSessionMaskCheckedFor(ctx, machineID, sessionID, true)
+}
+
+// effectiveSessionMaskCheckedFor 在 Fail-Closed 权限双闸门中交叉校验调用方 assistant 标志：
+// 若目标 sessionID 是主会话（cfg.Main）或任意已登记的助手会话，但调用方 assistant != true，一律硬拒绝，
+// 防止普通 Coding Agent 借用主会话或助手会话 ID 绕过 MaskGated 插件权限隔离。
+func (s *Service) effectiveSessionMaskCheckedFor(ctx context.Context, machineID, sessionID string, assistant bool) (db.AgentMask, bool, error) {
 	machineID = s.canonical(strings.TrimSpace(machineID))
 	sessionID = strings.TrimSpace(sessionID)
 	if machineID == "" || sessionID == "" {
@@ -735,6 +742,18 @@ func (s *Service) effectiveSessionMaskChecked(ctx context.Context, machineID, se
 	}
 	cfg := s.settings(ctx)
 	isMain := cfg.Main != "" && cfg.Main == sessionID && s.sameMachine(machineID, cfg.mainRouteMachine())
+	if !assistant {
+		if isMain {
+			s.logf("agent masks: denied non-assistant caller claiming main session %s/%s", machineID, short(sessionID))
+			return db.AgentMask{}, false, nil
+		}
+		if sess, ok := s.nodeSession(machineID, sessionID); ok {
+			if m, mok := s.fleetMachine(machineID); mok && m.isAssistant(sess) {
+				s.logf("agent masks: denied non-assistant caller claiming assistant session %s/%s", machineID, short(sessionID))
+				return db.AgentMask{}, false, nil
+			}
+		}
+	}
 	var maskID string
 	if isMain {
 		// 主会话始终以 Settings.MainMask 为权威配置（解绑即失效，切换即生效）。
@@ -758,7 +777,11 @@ func (s *Service) effectiveSessionMaskChecked(ctx context.Context, machineID, se
 // sessionAllowedPlugins 返回指定会话通过生效人格面具授权的受控插件 ID 列表（排序去重）。
 // 任何存储读取失败均返回 ok=false（fail-closed）；未归属发现、Guest、Inbox、无面具或面具已删返回 nil, true。
 func (s *Service) sessionAllowedPlugins(ctx context.Context, machineID, sessionID string) (maskID string, plugins []string, ok bool) {
-	mask, hasMask, err := s.effectiveSessionMaskChecked(ctx, machineID, sessionID)
+	return s.sessionAllowedPluginsFor(ctx, machineID, sessionID, true)
+}
+
+func (s *Service) sessionAllowedPluginsFor(ctx context.Context, machineID, sessionID string, assistant bool) (maskID string, plugins []string, ok bool) {
+	mask, hasMask, err := s.effectiveSessionMaskCheckedFor(ctx, machineID, sessionID, assistant)
 	if err != nil {
 		s.logf("agent masks: fail-closed plugin gate for %s/%s: %v", machineID, short(sessionID), err)
 		return "", nil, false

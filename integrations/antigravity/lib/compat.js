@@ -41,7 +41,7 @@ export function mediaGuardPath() {
   // The active-version lease keeps this running generation present; choosing current once here could go stale later.
   return SOURCE_MEDIA_GUARD
 }
-export function mcpServers(bin, pid, assistant, a2aToken, guest = false) {
+export function mcpServers(bin, pid, assistant, a2aToken, guest = false, options = {}) {
   const env = []
   for (const [name, value] of [
     ['PERSONA_SESSION_ID', pid],
@@ -51,6 +51,12 @@ export function mcpServers(bin, pid, assistant, a2aToken, guest = false) {
     env.push({ name, value }, { name: legacyEnvName(name), value })
   }
   if (guest) return [{ name: 'persona', command: bin, args: ['mcp'], env }]
+  // 当节点声明 cli_unified 能力时：普通 Coding Agent 的 Persona MCP 归零（全走统一 persona CLI）；
+  // 主会话 / 助手直连极简 3 工具 MCP（免走 mcp-proxy.mjs 与 persona_call 折叠）。
+  if (options?.cliUnified) {
+    if (!assistant) return []
+    return [{ name: 'persona', command: bin, args: ['mcp'], env }]
+  }
   // Route regular Agent persona tools through the agent-mode proxy so agy's eager tool budget keeps core/leader
   // coordination tools declared while secondary tools stay reachable via persona_call (#7333, #15822).
   // Keep persona_a2a on its separate direct scoped server.

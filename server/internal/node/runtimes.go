@@ -156,6 +156,9 @@ type runtimeHello struct {
 		// BinaryUpdate: runtime.binary_update updates the companion's CLI binary path in place so new sessions
 		// spawn on the updated binary immediately while active turns finish on their existing workers (#21106).
 		BinaryUpdate bool `json:"binary_update,omitempty"`
+		// SessionPIDAttest: 运行时为每条托管会话（含普通 Coding Agent、助手与 Guest）维护 1:1 独立 worker PID
+		// 并经 runtime.session_pids 上报，节点据此彻底关闭 runtimeMayName / 共享进程环境变量回退。
+		SessionPIDAttest bool `json:"session_pid_attest,omitempty"`
 	} `json:"caps"`
 	// CodexClaims are the Codex app-server instances the runtime serves itself, which the node leaves to it
 	// (codex_instance_claims.go): a runtime on the socket's, never a daemon's.
@@ -184,6 +187,8 @@ type runtimeConn struct {
 	nextWatchToken uint64
 	assistantPIDs  map[string]int
 	attestedPIDs   map[string]attestedWorker
+	sessionPIDs    map[string]sessionWorkerEntry
+	rawSessionPIDs map[string]runtimeSessionPIDReport
 	// onWatchFailed is nil in production and used by concurrency tests to observe completion after locks are released.
 	onWatchFailed func()
 	// drivenTold: sessions this connection was told the hub started through another runtime (runtime.driven).

@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/toolschema"
@@ -57,6 +58,7 @@ type notification struct {
 // the hub takes its card off the phone, instead of leaving a card nobody waits for until it expires. A tool call that
 // asks for progress gets notifications/progress while it waits (keepAlive), so the client's idle limit doesn't end it.
 func Serve(ctx context.Context, version string, in io.Reader, out io.Writer) error {
+	_ = osproc.DisableCoreDump()
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	sc := bufio.NewScanner(in)

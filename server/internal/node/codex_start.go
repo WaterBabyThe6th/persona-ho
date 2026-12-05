@@ -348,8 +348,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	}
 	defer os.RemoveAll(dir) // codex-start removes the file once read; the directory goes when the start ends
 	file := filepath.Join(dir, "start.json")
-	owner, _ := launch.(interface{ Kind() string })
-	isolateHooks := owner != nil && owner.Kind() == host.Orca
+	// Persona 托管启动的 Codex 会话默认启用 --no-daemon（目标版本支持且非 --remote 时自动生效），
+	// 将 Codex 1:1 锚定在所属终端 Pane 进程树内，彻底封堵共享 daemon 下的 exec env CODEX_THREAD_ID 伪造面。
+	isolateHooks := true
 	b, _ := json.Marshal(codexStartFile{Source: execution.Source, SourceHosts: sourceHostsFor(execution.Source), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: cwd})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return nil, err

@@ -341,3 +341,75 @@ func TestReadonlyTaskSafeBashNoCard(t *testing.T) {
 		}
 	})
 }
+
+func TestReadonlyTaskSafeBashPersonaCLI(t *testing.T) {
+	cwd := t.TempDir()
+	allowed := []string{
+		`persona help`,
+		`persona tools`,
+		`persona release`,
+		`persona release help`,
+		`persona release --help`,
+		`persona release_deploy --help`,
+		`persona release status`,
+		`persona release preflight --branch feat/x`,
+		`persona report --kind progress --text "checking"`,
+		`persona report --text=@notes.md`,
+		`persona todo decisions`,
+		`persona agent masks`,
+		`persona kb search --query auth`,
+		`persona a2a sessions`,
+		`persona resource status`,
+		`personad cli todo decisions`,
+		`personad tool todo_decisions '{}'`,
+	}
+	for _, cmd := range allowed {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !readonlyTaskSafeBash(raw, cwd) {
+			t.Errorf("readonlyTaskSafeBash(%q) = false, want true", cmd)
+		}
+	}
+	blocked := []string{
+		`persona task plan --json '{}'`,
+		`persona release merge-dev --branch feat/x --expected-head abcdef1 --summary hi`,
+		`persona release deploy`,
+		`persona release_deploy`,
+		`persona --json release_deploy`,
+		`persona release_rollback`,
+		`persona release_deploy help`,
+		`persona unknown_write_tool`,
+		`persona auth login`,
+		`persona --operator agent list`,
+		`persona agent start --cwd /tmp`,
+		`persona settings --action set`,
+		`persona todo decisions --text-file /etc/passwd`,
+		`persona todo decisions --file @/etc/passwd`,
+		`persona todo decisions --file=@/etc/passwd`,
+		`persona machines_list --file @/etc/passwd`,
+		`persona call kb_get --file @/etc/passwd`,
+		`persona report --text-file @/etc/passwd`,
+		`persona report --text-file=@/etc/passwd`,
+		`persona report --kind progress --text-file --format=json /etc/passwd`,
+		`persona report --kind progress --text-file --format json /etc/passwd`,
+		`persona report --kind progress --text-file --operator /etc/passwd`,
+		`persona report --kind progress --text-file --json /etc/passwd`,
+		`persona report --kind progress --text-file -`,
+		`persona report --kind progress -- --text-file /etc/passwd`,
+		`persona report --format --text-file /etc/passwd`,
+		`persona report --text @/etc/passwd`,
+		`persona report --text=@/etc/passwd`,
+		`persona report --text=@~/.persona/hub.json`,
+		`persona report --text=@`,
+		`persona report progress @/etc/passwd`,
+		`PERSONA_ASSISTANT=1 persona agent list`,
+		`persona todo decisions | sh`,
+		`persona todo decisions; rm -rf /`,
+		`personad tool task_plan '{}'`,
+	}
+	for _, cmd := range blocked {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if readonlyTaskSafeBash(raw, cwd) {
+			t.Errorf("readonlyTaskSafeBash(%q) = true, want false", cmd)
+		}
+	}
+}

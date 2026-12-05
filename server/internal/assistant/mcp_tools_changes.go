@@ -128,7 +128,7 @@ func (s *Service) mcpVisibilityCursor(ctx context.Context, machine, session stri
 	base = s.guardDiscoveryCursor(ctx, machine, session, assistant, base)
 	// 当存在受控插件闸门且请求归属明确会话时，将已授权插件摘要纳入 cursor，确保切换面具后节点缓存即时失效。
 	if s.pluginGate != nil && machine != "" && session != "" {
-		_, allowed, ok := s.sessionAllowedPlugins(ctx, machine, session)
+		_, allowed, ok := s.sessionAllowedPluginsFor(ctx, machine, session, assistant)
 		if !ok {
 			base += ":plugins=err"
 		} else if len(allowed) > 0 {
@@ -136,6 +136,17 @@ func (s *Service) mcpVisibilityCursor(ctx context.Context, machine, session stri
 			digest := sha256.Sum256(encoded)
 			base += ":plugins=" + hex.EncodeToString(digest[:8])
 		}
+	}
+	if ch := toolChannelOf(ctx); ch != "" {
+		base += ":ch=" + ch
+	}
+	if isOperatorCaller(ctx) {
+		base += ":op=1"
+	}
+	if s.shouldUseMinimalMCPSurface(ctx, machine, session, assistant, false) {
+		base += ":surface=minimal"
+	} else {
+		base += ":surface=" + s.mcpSurfaceMode(ctx)
 	}
 	if decision.Mode == assistantwire.ToolVisibilityOpen {
 		return base

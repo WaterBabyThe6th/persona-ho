@@ -5,5 +5,6 @@
   "agent_modes_bypass_card": "Change modes for {agent} · {machine}: {changes} (skips all permission prompts; may restart the session after its current turn)",
   "autoname_card": "Use the model to rename {agent} · {machine}. Its current title, including a hand-written one, is replaced; the terminal tab keeps its name.",
   "with_model": " · model: {model}",
-  "with_tier": " · preset {tier}: {runs}"
+  "with_tier": " · preset {tier}: {runs}",
+  "operator_auth_card": "Authorize human terminal operator session on {host} ({tty}, PID {pid}) for {ttl}. High-risk writes still require confirmation."
 }

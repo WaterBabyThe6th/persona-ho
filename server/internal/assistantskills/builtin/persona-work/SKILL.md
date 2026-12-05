@@ -5,7 +5,7 @@ description: Use for delegation and review, repository bindings or issue/PR link
 
 # Managing work in Persona
 
-Read the reference for the requested action. Call exposed tools directly. For deferred tools, pass the tool's `name` and its `arguments` object to `persona_call` where available. Otherwise use the runtime's tool search by name. Signatures mark optional fields with `?`.
+Read the reference for the requested action. Run Persona operations through the unified `persona` CLI (`persona <group> <action> [--flag value | --json '{...}' | -]`; inspect parameters with `persona help` or `--help`). Where a legacy MCP surface is active, call exposed tools directly or use tool search by name. Signatures mark optional fields with `?`.
 
 - [To-dos and reminders](references/record.md) for recording or editing items and tracking concerns.
 - [Delegating work](references/delegate.md) for starting, linking or continuing work.

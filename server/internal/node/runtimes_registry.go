@@ -335,6 +335,7 @@ func (b *runtimeRegistry) registerHello(h *runtimeConn, hello runtimeHello, rese
 	h.hello, h.ready = hello, true
 	h.assistantPIDs = nil
 	h.attestedPIDs = nil
+	h.sessionPIDs = nil
 	h.mu.Unlock()
 	return stale, replacedSessions, nil
 }
@@ -1383,6 +1384,7 @@ func (b *runtimeRegistry) remove(h *runtimeConn) []string {
 	h.mu.Lock()
 	h.assistantPIDs = nil
 	h.attestedPIDs = nil
+	h.sessionPIDs = nil
 	h.mu.Unlock()
 	var owned []string
 	if !h.superseded {

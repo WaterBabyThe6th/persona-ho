@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -59,6 +60,8 @@ const deviceUsage = `  personad resource status [resource]  shared runner status
                            one notification to the phone; exit 0 whatever happens unless --strict (docs/integrations/script-cli.md)
   personad decision raise --file decision.json | get <id> | withdraw <id>
                            raise a rich owner decision without waiting, then poll or withdraw it (docs/integrations/script-cli.md)
+  personad cli <group> <action> [--flag val ...] [--json '{...}' | -]
+                           unified Persona CLI (also invoked directly via the persona symlink; persona help)
   personad tool <tool> [<json args> | -] | --cli <connector> [--format json|text] <words…>
                            a connector's tools from the assistant's shell, or an Agent's own tools from its pane
                            (docs/protocol/connector-protocol.md "Command line"; personad tool --help)
@@ -118,6 +121,8 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, node.TabStart(rest)
 	case "mcp":
 		return true, mcpserver.Serve(ctx, b.Version, os.Stdin, os.Stdout)
+	case "cli": // 统一 Persona CLI 入口（与 persona 软链同构，internal/toolcli）
+		os.Exit(toolcli.RunUnified(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "tool": // a connector's tools and command line from the assistant's shell (internal/toolcli)
 		os.Exit(toolcli.Main(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "ask": // a script asks the phone (internal/scriptcli)
@@ -157,6 +162,17 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		os.Exit(run(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
 	}
 	return true, nil
+}
+
+// IsPersonaCLIArgv0 判断当前进程是否通过 `persona` 软链调用，若是则直接进入统一 CLI 命名空间。
+func IsPersonaCLIArgv0(argv0 string) bool {
+	base := strings.TrimSuffix(filepath.Base(argv0), ".exe")
+	return strings.EqualFold(base, "persona")
+}
+
+// RunPersonaCLI 在 `persona` 软链入口下运行统一 CLI 并返回退出码。
+func RunPersonaCLI(ctx context.Context, args []string) int {
+	return toolcli.RunUnified(ctx, args, os.Stdin, os.Stdout, os.Stderr)
 }
 
 // runNode is `node …`: the node protocol on stdin / stdout (relayed to a resident node when one runs), the resident

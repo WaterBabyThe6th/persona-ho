@@ -55,6 +55,7 @@
   "change_claude_interactive": "「用交互式 Claude Code 运行 Claude 对话」：{before} → {after}",
   "title_load_all_tools": "一开始就加载 Persona 的全部工具",
   "change_load_all_tools": "「一开始就加载 Persona 的全部工具」：{before} → {after}",
+  "change_mcp_surface_mode": "「MCP 工具暴露面模式」：{before} → {after}",
   "title_agent_tasks": "Persona 启动的每个 Agent 都归入一个有人跟进的任务",
   "change_agent_tasks": "「Persona 启动的每个 Agent 都归入一个有人跟进的任务」：{before} → {after}",
   "title_task_lessons": "从完成的任务里学经验",

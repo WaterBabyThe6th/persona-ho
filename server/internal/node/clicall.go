@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -194,11 +195,22 @@ func (n *Node) mcpAssistantOf(pid int, err error, parent func(int) (int, error),
 		return id, nil, true
 	}
 	if h := n.runtimes.assistantIn(line); h != nil {
+		// 先检查统一 1:1 会话 worker：若命中普通 Agent worker 则硬拒绝，绝不允许借共享 companion 进程树冒充助手。
+		if w, ok := n.runtimeSessionWorkerInLine(line, parent); ok && w.host == h {
+			if w.role == sessionWorkerRoleAgent {
+				return "", nil, false
+			}
+			return w.session, h, true
+		}
 		// When the caller descends from a verified runtime assistant worker PID, force-bind to that worker's own
 		// session (ignoring any caller-supplied session_id) just like localAssistantRoots(), closing cross-session
 		// PERSONA_SESSION_ID spoofing from shells spawned inside an origin:inbox or ordinary assistant worker.
 		if workerSession, ok := n.runtimeWorkerInLine(h, line, parent); ok {
 			return workerSession, h, true
+		}
+		// 启用 session_pid_attest 的运行时或已存在独立 assistant worker 的 agy 运行时彻底关闭 runtimeMayName 宽容回退。
+		if h.supportsSessionPIDAttest() || (h.isAgyRuntime() && len(n.runtimes.assistantWorkers()) > 0) {
+			return "", nil, false
 		}
 		if n.runtimeMayName(h, session) {
 			return session, h, true
@@ -347,83 +359,89 @@ func verifiedSessionRequiredMsg(name string) string {
 	return name + " requires a verified local Persona session"
 }
 
-// cliCall runs one of an Agent's own tools (callerTools) as the Agent its pane or Codex thread names, or a connector
-// call as the assistant's. The Agent's tools go to the hub as an Agent's call (assistant false), as `personad mcp`
-// sends them for the same pane (hooks.go mcpCaller): the hub decides each one for that session (a task leader's
-// task_plan, the decisions of the Agent's own to-do, …). A call that names no known Agent session gets the assistant's
-// check below, unchanged; no Agent-side exception grants connector access.
+// cliCall 统一处理 `persona` / `personad cli` / `personad tool` 的工具调用。
+// 100% 依赖内核态 resolveCaller 裁决身份（严禁盲信请求体或环境变量里的 session_id / assistant / pane / codex_thread_id），
+// 对 CallerUnattributed 与 CallerGuest 一律 Fail-Closed 拒绝；已验证身份的全部授权工具交由 Manager 侧双闸门裁决执行。
 func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.ToolResult {
-	boundAsst, isAsstCaller := n.assistantCaller(c)
-	if slices.Contains(callerTools, req.Name) {
-		session, assistant := "", false
-		if isAsstCaller {
-			// Check OS-verified assistant lineage before cliAgentCaller so an assistant or origin:inbox
-			// worker can never spoof another pane or Codex thread via request parameters. Non-A2A agent
-			// callerTools (task_plan, todo_decisions, …) stay unrouted here so they hit the assistant
-			// refusal below (#12096) instead of borrowing a forged pane.
-			if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
-				session, assistant = n.a2aCaller(ctx, c, req, "")
-				if session == "" {
-					return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
-				}
-			}
-		} else {
-			session = n.cliAgentCaller(req)
-			if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || strings.HasPrefix(req.Name, "resource_") {
-				claimed := req.SessionID
-				if claimed == "" && req.CodexThreadID != "" {
-					claimed = session
-				}
-				session, assistant = n.a2aCaller(ctx, c, req, claimed)
-				if session == "" {
-					return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
-				}
-			} else if session == "" && c != nil {
-				if pid, err := peerPID(c); err == nil {
-					session, _ = n.runtimeAgentCaller(lineage(pid, parentPID), req, "")
-				}
-			}
-		}
-		if session != "" {
-			if n.peer == nil {
-				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
-			}
-			var res proto.ToolResult
-			guestTools := n.guestOf(session)
-			if guestTools != nil && !slices.Contains(guestTools, req.Name) {
-				return toolVisibilityDenied()
-			}
-			mcpSID := session
-			if guestTools != nil {
-				mcpSID = n.guestMCPSessionID(session)
-			}
-			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
-				"assistant": assistant, "guest": guestTools != nil}
-			n.putMCPCallerCwd(c, params, session)
-			n.putSourcePermission(c, params, session, req.Name, req.Args)
-			if origin := n.assistantOrigin(session); origin != "" {
-				params["origin"] = origin
-			}
-			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
-				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
-			}
-			n.toolViews.stripResult(session, req.Name, &res)
-			return res
-		}
+	req.Name = compat.MCPToolIdentity(req.Name)
+	id := n.resolveCaller(ctx, c, req)
+	if req.Operator && !id.IsOperator() {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, "operator session is not authenticated: run `persona auth login` from your terminal", 0)
+	}
+	switch id.Kind {
+	case callerUnattributed:
 		if req.Name == "task_spawn" {
-			return proto.ErrorResult(proto.ToolErrorUnavailable, "task_spawn is not available: no Agent session is known for this pane or Codex thread", 0)
+			return proto.ErrorResult(proto.ToolErrorUnavailable, "task_spawn is not available: no verified local Agent session", 0)
 		}
-	}
-	if !isAsstCaller && strings.HasPrefix(req.Name, "onepassword_") {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -", 0)
-	}
-	if !isAsstCaller {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, "这个命令只能在助手的对话里用：这个进程不是 Persona 为助手起的", 0)
-	}
-	session := boundAsst
-	if n.guestOf(session) != nil {
+		if strings.HasPrefix(req.Name, "onepassword_") && !isOnePasswordReadTool(req.Name) {
+			return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -", 0)
+		}
+		return proto.ErrorResult(proto.ToolErrorUnavailable, verifiedSessionRequiredMsg(req.Name), 0)
+	case callerGuest:
 		return toolVisibilityDenied()
 	}
+
+	if id.IsAgent() && strings.HasPrefix(req.Name, "onepassword_") && !isOnePasswordReadTool(req.Name) {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -", 0)
+	}
+
+	if id.IsAssistant() && (slices.Contains(assistantwire.AgentToolNames, req.Name) || req.Name == "task_spawn") {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not available: Agent-only tool cannot be called from an assistant session", 0)
+	}
+
+	assistant := id.IsAssistant() || id.IsOperator()
+	session := id.SessionID
+
+	// 兼容旧版：多 Manager 同机隔离下，已准备目录的助手仅允许调用自身目录已登录连接器的 <id>_cli 规划器（内置与其他授权工具由 Manager 裁决）。
+	if id.IsAssistant() && strings.HasSuffix(req.Name, "_cli") {
+		cwd := n.assistantSessionCwd(session)
+		if !n.mayCall(cwd, req.Name) {
+			return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not available: the command line calls only the tools of the hub's connectors that are signed in", 0)
+		}
+	}
+
+	if req.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
+		return n.saveMailAttachment(ctx, req.Args, session, assistant, false)
+	}
+
+	// 运行时助手的本地 command gate 工具（例如 lark-cli / 受控网关）同样通过 CLI 可达。
+	if id.Runtime != nil && id.IsAssistant() && id.ToolSet == "" && n.runtimeAssistantChat(id.Runtime, session) {
+		if g := n.gateTool(req.Name); g != nil {
+			if !n.localToolVisible(ctx, session, req.Name) {
+				return toolVisibilityDenied()
+			}
+			return n.assistantGateTool(ctx, g, session, req.Args)
+		}
+	}
+
+	if n.peer == nil {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
+	}
+
+	var res proto.ToolResult
+	params := map[string]any{
+		"name":       req.Name,
+		"args":       req.Args,
+		"session_id": session,
+		"assistant":  assistant,
+		"guest":      false,
+	}
+	if id.IsOperator() {
+		params["operator"] = true
+	}
+	n.putMCPCallerCwd(c, params, session)
+	n.putSourcePermission(c, params, session, req.Name, req.Args)
+	if id.Origin != "" {
+		params["origin"] = id.Origin
+	}
+	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
+	}
+	n.toolViews.stripResult(session, req.Name, &res)
+	return res
+}
+
+func (n *Node) assistantSessionCwd(session string) string {
 	n.mu.Lock()
 	cwd := ""
 	p := n.procs[session]
@@ -440,27 +458,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			cwd = identity.AssistantDir(n.home)
 		}
 	}
-	if !n.mayCall(cwd, req.Name) {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, req.Name+" is not available: the command line calls only the tools of the hub's connectors that are signed in", 0)
-	}
-	if req.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
-		return n.saveMailAttachment(ctx, req.Args, session, true, false)
-	}
-	if n.peer == nil {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: not connected", 0)
-	}
-	var res proto.ToolResult
-	params := map[string]any{"name": req.Name, "args": req.Args, "session_id": session, "assistant": true}
-	n.putMCPCallerCwd(c, params, session)
-	n.putSourcePermission(c, params, session, req.Name, req.Args)
-	if origin := n.assistantOrigin(session); origin != "" {
-		params["origin"] = origin
-	}
-	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
-	}
-	n.toolViews.stripResult(session, req.Name, &res)
-	return res
+	return cwd
 }
 
 // a2aCaller binds a shell or MCP process to a local execution session. The
@@ -783,6 +781,23 @@ func (n *Node) runtimeAgentCaller(line []int, req sockRequest, claimed string) (
 	if h == nil || runtimeIdx <= 0 {
 		return "", false
 	}
+	// 优先命中内核校验的 1:1 会话 worker，彻底阻断共享池下的 exec env 覆写攻击。
+	if w, ok := n.runtimeSessionWorkerInLine(line, parentPID); ok && w.host == h {
+		if w.role != sessionWorkerRoleAgent {
+			return "", true
+		}
+		if n.isAssistantSession(w.session) || n.runtimeAssistant(w.session) {
+			return "", true
+		}
+		if claimed != "" && claimed != w.session {
+			return "", true
+		}
+		return w.session, true
+	}
+	// 启用 session_pid_attest 的运行时严禁回退读取 /proc/<pid>/environ（彻底根除 exec env 攻击面）。
+	if h.supportsSessionPIDAttest() {
+		return "", true
+	}
 	id := ""
 	for i := runtimeIdx - 1; i >= 0; i-- {
 		env := paneEnvOfPID(line[i])
@@ -961,15 +976,60 @@ func (n *Node) writeCLIs(cwd string, clis map[string]string) {
 			_ = os.Remove(p)
 		}
 	}
-	if len(want) == 0 {
+	if len(want) > 0 {
+		_ = os.MkdirAll(bin, 0o755)
+		for name, wrapper := range want {
+			p := filepath.Join(bin, name)
+			if cur, err := os.ReadFile(p); err == nil && string(cur) == wrapper {
+				continue
+			}
+			_ = os.WriteFile(p, []byte(wrapper), 0o755)
+		}
+	}
+	n.ensurePersonaCLILink(bin)
+}
+
+// ensurePersonaCLILink 在给定目录以及节点自身 bin 目录中自动维护 persona -> personad（或 persona-node）软链，
+// 使所有主会话、Agent 与宿主机终端通过 PATH 即可直接执行 `persona ...`。
+func (n *Node) ensurePersonaCLILink(dirs ...string) {
+	target := strings.TrimSpace(n.bin)
+	if target == "" || !filepath.IsAbs(target) {
 		return
 	}
-	_ = os.MkdirAll(bin, 0o755)
-	for name, wrapper := range want {
-		p := filepath.Join(bin, name)
-		if cur, err := os.ReadFile(p); err == nil && string(cur) == wrapper {
+	if _, err := os.Stat(target); err != nil {
+		return
+	}
+	linkName := "persona"
+	if strings.HasSuffix(strings.ToLower(target), ".exe") {
+		linkName = "persona.exe"
+	}
+	seen := map[string]bool{}
+	allDirs := append([]string{}, dirs...)
+	if n.dir != "" && filepath.IsAbs(n.dir) {
+		allDirs = append(allDirs, filepath.Join(n.dir, "bin"))
+	}
+	if binDir := filepath.Dir(target); binDir != "" && binDir != "." && filepath.IsAbs(binDir) {
+		allDirs = append(allDirs, binDir)
+	}
+	for _, dir := range allDirs {
+		if dir == "" || !filepath.IsAbs(dir) || seen[dir] {
 			continue
 		}
-		_ = os.WriteFile(p, []byte(wrapper), 0o755)
+		seen[dir] = true
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			continue
+		}
+		linkPath := filepath.Join(dir, linkName)
+		if cur, err := os.Readlink(linkPath); err == nil && cur == target {
+			continue
+		}
+		// 若已存在同名的普通文件（非软链），不覆盖用户自建脚本。
+		if fi, err := os.Lstat(linkPath); err == nil {
+			if fi.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			_ = os.Remove(linkPath)
+		}
+		_ = os.Symlink(target, linkPath)
 	}
 }

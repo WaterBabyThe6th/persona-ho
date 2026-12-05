@@ -5,5 +5,6 @@
   "agent_modes_bypass_card": "{agent} · {machine} のセッション設定を変更：{changes}（すべての権限確認をスキップし、必要時は現在のターン終了後に再起動します）",
   "autoname_card": "{agent} · {machine} の名前をモデルで変更します。手動で付けた名前を含む現在のタイトルは置き換えられます。ターミナルのタブ名は変わりません。",
   "with_model": " · モデル：{model}",
-  "with_tier": " · プリセット {tier}：{runs}"
+  "with_tier": " · プリセット {tier}：{runs}",
+  "operator_auth_card": "{host} の端末（{tty}、PID {pid}）に {ttl} の一時 Operator 権限を付与します。高リスクな書き込みは引き続き都度確認が必要です。"
 }

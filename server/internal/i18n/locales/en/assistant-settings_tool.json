@@ -55,6 +55,7 @@
   "change_claude_interactive": "“Run Claude chats in interactive Claude Code”: {before} → {after}",
   "title_load_all_tools": "Load every Persona tool up front",
   "change_load_all_tools": "“Load every Persona tool up front”: {before} → {after}",
+  "change_mcp_surface_mode": "“MCP tool surface mode”: {before} → {after}",
   "title_agent_tasks": "Every Agent Persona starts is a supervised task",
   "change_agent_tasks": "“Every Agent Persona starts is a supervised task”: {before} → {after}",
   "title_task_lessons": "Learn from finished tasks",

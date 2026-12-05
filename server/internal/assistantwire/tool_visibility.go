@@ -119,15 +119,18 @@ func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(st
 // VisibilityOnly skips catalog work on an attributed local call whose decision needs to be checked.
 type MCPToolsQuery struct {
 	// These caller fields are explicit on the wire, including for an unattributed non-assistant caller.
-	SessionID      wireids.SessionID `json:"session_id"`
-	Assistant      bool              `json:"assistant"`
-	Guest          bool              `json:"guest"`
-	CallerCwd      string            `json:"caller_cwd,omitempty"`
-	Revision       string            `json:"revision,omitempty"`
-	ToolSet        string            `json:"tool_set,omitempty"`
-	LeaderOnly     bool              `json:"leader_only,omitempty"`
-	WithVisibility bool              `json:"with_visibility,omitempty"`
-	VisibilityOnly bool              `json:"visibility_only,omitempty"`
+	SessionID       wireids.SessionID `json:"session_id"`
+	Assistant       bool              `json:"assistant"`
+	Guest           bool              `json:"guest"`
+	Operator        bool              `json:"operator,omitempty"`
+	Channel         string            `json:"channel,omitempty"`
+	SandboxReadonly bool              `json:"sandbox_readonly,omitempty"`
+	CallerCwd       string            `json:"caller_cwd,omitempty"`
+	Revision        string            `json:"revision,omitempty"`
+	ToolSet         string            `json:"tool_set,omitempty"`
+	LeaderOnly      bool              `json:"leader_only,omitempty"`
+	WithVisibility  bool              `json:"with_visibility,omitempty"`
+	VisibilityOnly  bool              `json:"visibility_only,omitempty"`
 }
 
 type MCPToolsReply struct {

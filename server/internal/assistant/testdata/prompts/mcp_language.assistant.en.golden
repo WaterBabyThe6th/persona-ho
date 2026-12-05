@@ -315,7 +315,8 @@
           "description": "thinking effort; empty clears, omit keeps"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "schedule_routine",
@@ -453,7 +454,8 @@
           "description": "preset from 模型档位; replaces launcher/model/effort"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "schedule_state_set",
@@ -515,7 +517,8 @@
     "input_schema": {
       "type": "object",
       "properties": {}
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "cancel_followup",
@@ -530,7 +533,8 @@
           "type": "string"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "list_places",
@@ -581,6 +585,7 @@
       "type": "object",
       "properties": {}
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -629,6 +634,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -653,6 +659,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -766,6 +773,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -961,6 +969,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -1091,6 +1100,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -1148,6 +1158,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -1206,6 +1217,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -1348,7 +1360,8 @@
           "description": "why; saved as task decision"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "ask_escalate",
@@ -1779,7 +1792,8 @@
           "description": "default 40"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "kb_list",
@@ -1811,7 +1825,8 @@
           "description": "default 30"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "kb_get",
@@ -1840,7 +1855,8 @@
           "type": "string"
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "kb_update",
@@ -2024,7 +2040,8 @@
           }
         }
       }
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "kb_history_plan",
@@ -2178,7 +2195,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "secret_run",
@@ -2273,7 +2291,8 @@
       "type": "object",
       "properties": {},
       "additionalProperties": false
-    }
+    },
+    "defer_loading": true
   },
   {
     "name": "model_profile_get",
@@ -2669,6 +2688,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -2745,6 +2765,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -2928,6 +2949,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -3359,6 +3381,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -3962,6 +3985,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4031,6 +4055,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4526,6 +4551,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4543,6 +4569,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {
@@ -4826,6 +4853,7 @@
         }
       }
     },
+    "defer_loading": true,
     "work_guide_tool": true
   },
   {

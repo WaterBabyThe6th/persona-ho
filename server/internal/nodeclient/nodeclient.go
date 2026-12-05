@@ -91,6 +91,12 @@ type Request struct {
 	LaunchKey string `json:"launch_key,omitempty"`
 	// Ticket: secret.env's one-time ticket (a hand-off's values for one Agent start).
 	Ticket string `json:"ticket,omitempty"`
+	// Operator 表示宿主机人类终端显式请求以已授权 Operator Lease 身份执行（服务端仍严格校验内存态 SID+UID Lease）。
+	Operator bool `json:"operator,omitempty"`
+	// TTLSeconds 为 operator.auth.login 请求的 Lease 有效期（秒）。
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
+	// TTY 为调用端上报的终端路径提示（仅作展示，内核侧独立校验）。
+	TTY string `json:"tty,omitempty"`
 }
 
 // Dialer sends one request line to the node's socket and returns its answer line (Dial).

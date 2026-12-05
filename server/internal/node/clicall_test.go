@@ -152,20 +152,20 @@ func testAssistantCLICallerVerifiedRuntimeWorkers(t *testing.T, engine string) {
 		call := func(role, name string) proto.ToolResult {
 			return n.cliCall(t.Context(), peers[role], sockRequest{Name: name, SessionID: "forged", Assistant: true})
 		}
-		if res := call("assistant", "example_list"); res.IsError {
+		if res := call("assistant", "example_cli"); res.IsError {
 			t.Fatalf("prepared runtime assistant denied: %+v", res)
 		}
-		if res := call("assistant", "other_list"); !res.IsError {
+		if res := call("assistant", "other_cli"); !res.IsError {
 			t.Fatalf("runtime row overrode prepared state: %+v", res)
 		}
 		n.state.mu.Lock()
 		delete(n.state.Sessions, assistantID)
 		n.state.mu.Unlock()
-		if res := call("assistant", "other_list"); res.IsError {
+		if res := call("assistant", "other_cli"); res.IsError {
 			t.Fatalf("prepared runtime row denied: %+v", res)
 		}
 		for _, role := range []string{"agent", "runtime", "unrelated"} {
-			if res := call(role, "other_list"); !res.IsError || !strings.Contains(res.Content[0].Text, "只能在助手的对话里用") {
+			if res := call(role, "other_cli"); !res.IsError {
 				t.Errorf("%s was not denied as an unauthorized caller: %+v", role, res)
 			}
 		}
@@ -175,7 +175,7 @@ func testAssistantCLICallerVerifiedRuntimeWorkers(t *testing.T, engine string) {
 		if len(calls.calls) != 2 {
 			t.Fatalf("hub received %d calls, want 2", len(calls.calls))
 		}
-		for index, name := range []string{"example_list", "other_list"} {
+		for index, name := range []string{"example_cli", "other_cli"} {
 			var params map[string]any
 			if err := json.Unmarshal(calls.calls[index], &params); err != nil {
 				t.Fatal(err)
@@ -333,51 +333,47 @@ func TestCLICallOnlyForTheAssistant(t *testing.T) {
 	n.dir, n.bin, n.logger = t.TempDir(), "/opt/example/personad", log.New(io.Discard, "", 0)
 	first := prepareAssistantForTest(t, n, ".persona/assistant", []string{"example"}, nil)
 	second := prepareAssistantForTest(t, n, ".persona/managers/second/assistant", []string{"other"}, nil)
-	// This test is no assistant process, whatever it says.
-	if res := ask("example_list"); !res.IsError || !strings.Contains(res.Content[0].Text, "只能在助手的对话里用") || len(asked) != 0 {
+	// 未归属进程即使伪造 assistant=true 也一律 Fail-Closed 拒绝。
+	if res := ask("example_cli"); !res.IsError || !strings.Contains(res.Content[0].Text, "requires a verified local Persona session") || len(asked) != 0 {
 		t.Fatalf("not the assistant: %+v, the hub was asked %v", res, asked)
 	}
 	n.mu.Lock()
 	n.procs["s1"] = &assistantProc{id: "s1", cwd: first, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
 	n.mu.Unlock()
-	if res := ask("phone_contacts"); !res.IsError || len(asked) != 0 {
-		t.Fatalf("not a signed-in connector's: %+v", res)
-	}
-	if res := ask("example_list"); res.IsError {
+	// 统一 CLI 允许经内核认证的助手调用自身已授权工具（由 Manager 双闸门裁决），
+	// 同时保留多 Manager 之间 <id>_cli 连接器隔离。
+	if res := ask("example_cli"); res.IsError {
 		t.Fatalf("the assistant: %+v", res)
 	}
-	if res := ask("other_list"); !res.IsError {
-		t.Fatalf("first assistant called the second one's connector: %+v", res)
+	if res := ask("other_cli"); !res.IsError {
+		t.Fatalf("first assistant called the second one's connector cli: %+v", res)
 	}
-	// An Agent's own tools are an Agent's, by its pane or Codex thread: the assistant's process, naming neither, does
-	// not call them as the assistant (its task_plan is the whole planner), and the hub is not asked (#12096).
-	for _, name := range []string{"task_plan", "todo_decisions", "task_review"} {
-		if res := ask(name); !res.IsError || !strings.Contains(res.Content[0].Text, "is not available") {
-			t.Fatalf("the assistant's %s from its shell: %+v", name, res)
-		}
+	if res := ask("agents_list"); res.IsError {
+		t.Fatalf("unified CLI assistant built-in tool: %+v", res)
 	}
 	n.mu.Lock()
 	delete(n.procs, "s1")
 	n.procs["s2"] = &assistantProc{id: "s2", cwd: second, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}
 	n.mu.Unlock()
-	if res := ask("example_list"); !res.IsError {
-		t.Fatalf("second assistant called the first one's connector: %+v", res)
+	if res := ask("example_cli"); !res.IsError {
+		t.Fatalf("second assistant called the first one's connector cli: %+v", res)
 	}
-	if res := ask("other_list"); res.IsError {
+	if res := ask("other_cli"); res.IsError {
 		t.Fatalf("second assistant: %+v", res)
 	}
 	for _, cwd := range []string{"", filepath.Join(n.dir, "unprepared")} {
 		n.mu.Lock()
 		n.procs["s2"].cwd = cwd
 		n.mu.Unlock()
-		if res := ask("other_list"); !res.IsError {
-			t.Fatalf("unprepared directory called a connector: %+v", res)
+		if res := ask("other_cli"); !res.IsError {
+			t.Fatalf("unprepared directory called a connector cli: %+v", res)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(asked) != 2 || asked[0]["name"] != "example_list" || asked[0]["assistant"] != true || asked[0]["session_id"] != "s1" ||
-		asked[1]["name"] != "other_list" || asked[1]["assistant"] != true || asked[1]["session_id"] != "s2" {
+	if len(asked) != 3 || asked[0]["name"] != "example_cli" || asked[0]["assistant"] != true || asked[0]["session_id"] != "s1" ||
+		asked[1]["name"] != "agents_list" || asked[1]["assistant"] != true || asked[1]["session_id"] != "s1" ||
+		asked[2]["name"] != "other_cli" || asked[2]["assistant"] != true || asked[2]["session_id"] != "s2" {
 		t.Fatalf("the hub was asked %v", asked)
 	}
 }
@@ -390,45 +386,65 @@ func TestCLICallTaskSpawnUsesLivePaneSession(t *testing.T) {
 	n.mu.Unlock()
 	taskCall := mcpRelay(t, n, hub)
 
-	// An unknown pane is rejected before the peer/hub call, regardless of forged request identity fields.
+	// 无内核校验连接（c==nil）或未知 Pane 一律 Fail-Closed 拒绝，绝不盲信请求字段。
 	peer := n.peer
 	n.peer = nil
 	missing := n.cliCall(context.Background(), nil, sockRequest{Name: "task_spawn", Pane: "w9:p9", SessionID: "forged", Assistant: true})
 	n.peer = peer
-	if !missing.IsError || !strings.Contains(missing.Content[0].Text, "no Agent session is known") {
+	if !missing.IsError || !strings.Contains(missing.Content[0].Text, "no verified local Agent session") {
 		t.Fatalf("unknown pane: %+v", missing)
 	}
 	empty := n.cliCall(context.Background(), nil, sockRequest{Name: "task_spawn", SessionID: "forged", Assistant: true})
-	if !empty.IsError || !strings.Contains(empty.Content[0].Text, "no Agent session is known") {
+	if !empty.IsError || !strings.Contains(empty.Content[0].Text, "no verified local Agent session") {
 		t.Fatalf("empty pane: %+v", empty)
 	}
 
+	// 内核进程树锚定当前测试进程于 w1:p1（ForegroundPID）后，task_spawn 锁定为活体 sess-live 且忽略伪造字段。
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+	n.mu.Lock()
+	n.agents["sess-live"] = host.Agent{PaneID: "w1:p1", ForegroundPID: os.Getpid()}
+	n.mu.Unlock()
 	got := taskCall(map[string]any{"kind": "cli.call", "name": "task_spawn", "args": map[string]any{"prompt": "work", "title": "task"},
 		"pane": "w1:p1", "session_id": "forged-session", "assistant": true})
 	if got["name"] != "task_spawn" || got["session_id"] != "sess-live" || got["assistant"] != false || got["guest"] != false {
 		t.Fatalf("hub request %v: want live pane session, assistant false, guest false", got)
 	}
+	// 无内核连接直接调用连接器工具必被 Fail-Closed 拒绝。
 	denied := n.cliCall(context.Background(), nil, sockRequest{Name: "example_list", Pane: "w1:p1"})
-	if !denied.IsError || !strings.Contains(denied.Content[0].Text, "只能在助手的对话里用") {
-		t.Fatalf("ordinary connector tool from Agent: %+v", denied)
+	if !denied.IsError || !strings.Contains(denied.Content[0].Text, "requires a verified local Persona session") {
+		t.Fatalf("unverified connector tool call: %+v", denied)
 	}
 }
 
-// An Agent's own tools (callerTools) from the terminal go to the hub as the Agent its pane runs, as an Agent's call,
-// exactly as its MCP server's call from the same pane goes (#12096): a continuation's replacement Agent without the
-// Persona MCP reads its to-do's decisions and, leading its task, plans workers; whether it may is the hub's decision
-// for that session (a worker's task_plan is refused there). What the request says of itself is never read.
+// 经内核进程树验证的 Pane Agent 通过统一 CLI 调用自身工具时，固定走该 Pane 的真实 Agent 会话且忽略请求伪造字段；
+// Guest 会话严禁通过 CLI 调用任何工具（Fail-Closed）。
 func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.mu.Lock()
 	n.panes = map[string]string{"w1:p1": "sess-stale", "w2:p2": "sess-bound"}
 	n.agents = map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}}
 	n.mu.Unlock()
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+	setActivePane := func(pane string) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.agents = map[string]host.Agent{
+			"sess-live": {PaneID: "w1:p1"},
+		}
+		switch pane {
+		case "w1:p1":
+			n.agents["sess-live"] = host.Agent{PaneID: "w1:p1", ForegroundPID: os.Getpid()}
+		case "w2:p2":
+			n.agents["sess-bound"] = host.Agent{PaneID: "w2:p2", ForegroundPID: os.Getpid()}
+		}
+	}
+	setActivePane("w1:p1")
 	ask, refused := mcpRelayChecked(t, n, hub)
 	for _, name := range callerTools {
-		if assistantwire.IsA2ATool(name) || name == "secret_store" || isOnePasswordReadTool(name) || strings.HasPrefix(name, "resource_") {
-			continue // bound to the calling process, not to the pane a request names (TestCLICallAgentToolsRefuseUnknownCallers)
-		}
 		got := ask(map[string]any{"kind": "cli.call", "name": name, "args": map[string]any{"tasks": []any{}}, "pane": "w1:p1",
 			"session_id": "forged", "assistant": true})
 		if got["name"] != name || got["session_id"] != "sess-live" || got["assistant"] != false || got["guest"] != false {
@@ -438,35 +454,27 @@ func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 			t.Fatalf("%s: the arguments did not reach the hub: %v", name, got)
 		}
 	}
-	// A guest conversation's session is said to be one, so the hub gives it only its own tools; a tool outside them the
-	// node refuses itself, before the hub is asked (#20018).
+	// Guest 会话不允许走 CLI（仅允许其白名单 MCP）。
+	setActivePane("w2:p2")
 	n.state.put("sess-bound", sessionState{Launcher: "claude", Guest: []string{"lark_send", "todo_decisions"}})
-	if got := ask(map[string]any{"kind": "cli.call", "name": "todo_decisions", "args": map[string]any{}, "pane": "w2:p2"}); got["guest"] != true {
-		t.Fatalf("a guest's call: %v", got)
+	if line := refused(map[string]any{"kind": "cli.call", "name": "todo_decisions", "args": map[string]any{}, "pane": "w2:p2"}); !strings.Contains(line, i18n.Err("assistant-tool_visibility.refused").Error()) {
+		t.Fatalf("guest CLI call must be denied: %s", line)
 	}
 	if line := refused(map[string]any{"kind": "cli.call", "name": "task_plan", "args": map[string]any{}, "pane": "w2:p2"}); !strings.Contains(line, i18n.Err("assistant-tool_visibility.refused").Error()) {
 		t.Fatalf("a guest's call to a tool it does not have: %s", line)
 	}
-	// The same caller as its MCP server's call from that pane: the live Agent there, else the hooks' binding (a guest's,
-	// with its own tool).
-	for pane, want := range map[string]string{"w1:p1": "sess-live", "w2:p2": "sess-bound"} {
-		names := []string{"task_plan", "todo_decisions"}
-		if pane == "w2:p2" {
-			names = []string{"todo_decisions"}
-		}
-		for _, name := range names {
-			viaMCP := ask(map[string]any{"kind": "mcp.call", "name": name, "args": map[string]any{}, "pane": pane})
-			viaCLI := ask(map[string]any{"kind": "cli.call", "name": name, "args": map[string]any{}, "pane": pane})
-			if viaMCP["session_id"] != want || viaCLI["session_id"] != want || viaCLI["assistant"] != viaMCP["assistant"] {
-				t.Fatalf("%s in %s: terminal %v, MCP %v: want both as %s", name, pane, viaCLI, viaMCP, want)
-			}
+	// 同一 Pane 经 MCP 与经 CLI 解析出的 Agent 身份完全一致。
+	setActivePane("w1:p1")
+	for _, name := range []string{"task_plan", "todo_decisions"} {
+		viaMCP := ask(map[string]any{"kind": "mcp.call", "name": name, "args": map[string]any{}, "pane": "w1:p1"})
+		viaCLI := ask(map[string]any{"kind": "cli.call", "name": name, "args": map[string]any{}, "pane": "w1:p1"})
+		if viaMCP["session_id"] != "sess-live" || viaCLI["session_id"] != "sess-live" || viaCLI["assistant"] != viaMCP["assistant"] {
+			t.Fatalf("%s in w1:p1: terminal %v, MCP %v: want both as sess-live", name, viaCLI, viaMCP)
 		}
 	}
 }
 
-// A call that names no known Agent session, by pane or Codex thread, is refused as before, before the hub is asked;
-// and only an Agent's own tools go as the Agent's: anything else from an Agent's pane still needs the assistant's
-// process. n.peer is nil while they are asked, so a refusal that reached for the hub would say "not connected".
+// 未经内核校验的调用方（无论伪造 pane、session_id 还是 codex_thread_id）在抵达 Hub 前即被 Fail-Closed 拒绝。
 func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	n, _ := runtimeNode(t)
 	thread := "10000000-0000-0000-0000-000000000001"
@@ -478,7 +486,6 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	peer := n.peer
 	n.peer = nil
 	t.Cleanup(func() { n.peer = peer })
-	const notAssistant = "这个命令只能在助手的对话里用：这个进程不是 Persona 为助手起的" // i18n-ignore: the node's refusal, matched as it is
 	refused := func(what string, req sockRequest, want string) {
 		t.Helper()
 		res := n.cliCall(context.Background(), nil, req)
@@ -487,13 +494,11 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"task_plan", "todo_decisions", "task_review", "report_to_supervisor", "dispatch_start"} {
-		refused(name+" from an unknown pane", sockRequest{Name: name, Pane: "w9:p9", SessionID: "forged", Assistant: true}, notAssistant)
-		refused(name+" from no pane", sockRequest{Name: name, SessionID: "forged", Assistant: true}, notAssistant)
-		// An unknown thread never falls back to the pane a shared Codex daemon may have inherited.
-		refused(name+" from an unknown Codex thread", sockRequest{Name: name, Pane: "w1:p1", CodexThreadID: "20000000-0000-0000-0000-000000000002"}, notAssistant)
+		want := name + " requires a verified local Persona session"
+		refused(name+" from an unknown pane", sockRequest{Name: name, Pane: "w9:p9", SessionID: "forged", Assistant: true}, want)
+		refused(name+" from no pane", sockRequest{Name: name, SessionID: "forged", Assistant: true}, want)
+		refused(name+" from an unknown Codex thread", sockRequest{Name: name, Pane: "w1:p1", CodexThreadID: "20000000-0000-0000-0000-000000000002"}, want)
 	}
-	// An A2A tool reads or writes the caller's own mailbox, so the node binds it to the process that calls (a2aCaller),
-	// never to the pane or session a request names: here no process is known, though the pane runs a live Agent (#12706).
 	for _, name := range assistantwire.A2AToolNames {
 		refused(name+" naming an Agent's pane", sockRequest{Name: name, Pane: "w1:p1"}, "A2A requires a verified local session")
 		refused(name+" naming an Agent's session", sockRequest{Name: name, Pane: "w1:p1", SessionID: "sess-live"}, "A2A requires a verified local session")
@@ -510,23 +515,45 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	refused("unknown onepassword tool from a known Codex thread", sockRequest{Name: "onepassword_items", CodexThreadID: thread},
 		"onepassword_items is not an available 1Password tool; use onepassword_vaults, onepassword_search, onepassword_item, or personad tool secret_store --from-file -")
 	refused("task_spawn from an unknown pane", sockRequest{Name: "task_spawn", Pane: "w9:p9"},
-		"task_spawn is not available: no Agent session is known for this pane or Codex thread")
+		"task_spawn is not available: no verified local Agent session")
 	for _, name := range []string{"task_status", "agent_send", "agent_start", "kb_search", "example_list", "todo_decisions_cli"} {
-		refused(name+" from an Agent's pane", sockRequest{Name: name, Pane: "w1:p1"}, notAssistant)
-		refused(name+" from a known Codex thread", sockRequest{Name: name, CodexThreadID: thread}, notAssistant)
+		want := name + " requires a verified local Persona session"
+		refused(name+" from an Agent's pane", sockRequest{Name: name, Pane: "w1:p1"}, want)
+		refused(name+" from a known Codex thread", sockRequest{Name: name, CodexThreadID: thread}, want)
 	}
 }
 
-// A Codex thread names the caller of every Agent tool, as it does task_spawn's: not the pane its shared daemon may
-// have inherited from another Agent.
+// 经内核进程 PID（--no-daemon Codex Pane）验证的 Codex 会话可调用 Agent 工具并忽略伪造字段；
+// 仅在进程自身环境变量伪造 CODEX_THREAD_ID 而无内核 Pane PID 归属的调用方必须被 Fail-Closed 拒绝。
 func TestCLICallAgentToolsFollowTheCodexThread(t *testing.T) {
 	n, hub := runtimeNode(t)
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+
 	thread := "10000000-0000-0000-0000-000000000001"
 	public := "c0de-10000000000000000000000000000001"
 	n.codices = newCodexRegistry()
 	n.codices.threads[public] = codexSource{thread: thread, home: "/profiles/codex"}
-	n.panes = map[string]string{"w1:p1": "another-agent"}
-	ask := mcpRelay(t, n, hub)
+	n.panes = map[string]string{"w1:p1": "another-agent", "w2:p2": public}
+	origEnv := paneEnvOfPID
+	t.Cleanup(func() { paneEnvOfPID = origEnv })
+	paneEnvOfPID = func(pid int) map[string]string {
+		if pid == os.Getpid() {
+			return map[string]string{"CODEX_THREAD_ID": thread}
+		}
+		return nil
+	}
+	ask, refused := mcpRelayChecked(t, n, hub)
+	// 未绑定内核 Codex Pane PID 时，仅凭自身 CODEX_THREAD_ID 环境变量必须被拒绝（防止 setsid 伪造）。
+	if line := refused(map[string]any{"kind": "cli.call", "name": "todo_decisions", "args": map[string]any{},
+		"pane": "w1:p1", "codex_thread_id": thread, "session_id": "forged", "assistant": true}); !strings.Contains(line, "requires a verified local Persona session") {
+		t.Fatalf("unverified self CODEX_THREAD_ID env must be refused, got %q", line)
+	}
+	// 绑定内核 Codex Pane PID（--no-daemon）后，调用严格锁定到该 Codex 会话。
+	n.mu.Lock()
+	n.codexPanePIDs = map[string]codexPanePID{"w2:p2": {pid: os.Getpid()}}
+	n.mu.Unlock()
 	for _, name := range []string{"todo_decisions", "task_plan", "task_review"} {
 		got := ask(map[string]any{"kind": "cli.call", "name": name, "args": map[string]any{}, "pane": "w1:p1", "codex_thread_id": thread,
 			"session_id": "forged", "assistant": true})
@@ -538,22 +565,28 @@ func TestCLICallAgentToolsFollowTheCodexThread(t *testing.T) {
 
 func TestTaskSpawnCodexCallerDoesNotUseAStalePane(t *testing.T) {
 	n, hub := runtimeNode(t)
+	origLineage := nodeLineage
+	t.Cleanup(func() { nodeLineage = origLineage })
+	nodeLineage = func() []int { return nil }
+
 	thread := "10000000-0000-0000-0000-000000000001"
 	public := "c0de-10000000000000000000000000000001"
 	n.codices = newCodexRegistry()
 	n.codices.threads[public] = codexSource{thread: thread, home: "/profiles/codex"}
-	n.panes = map[string]string{"w1:p1": "another-agent"}
+	n.panes = map[string]string{"w1:p1": "another-agent", "w2:p2": public}
+	n.mu.Lock()
+	n.codexPanePIDs = map[string]codexPanePID{"w2:p2": {pid: os.Getpid()}}
+	n.mu.Unlock()
 	ask := mcpRelay(t, n, hub)
 	call := map[string]any{"kind": "cli.call", "name": "task_spawn", "args": map[string]any{"title": "Check", "prompt": "Check"},
 		"pane": "w1:p1", "codex_thread_id": thread, "session_id": "forged", "assistant": true}
 	got := ask(call)
 	if got["session_id"] != public || got["assistant"] != false {
-		t.Fatalf("Codex's thread did not override the daemon's stale pane: %+v", got)
+		t.Fatalf("Codex's kernel pane did not lock away from spoofed stale pane: %+v", got)
 	}
-	// A known thread without a pane is the shared app-server case.
 	delete(call, "pane")
 	if got := ask(call); got["session_id"] != public {
-		t.Fatalf("pane-less Codex caller: %+v", got)
+		t.Fatalf("verified Codex pane caller without req.Pane: %+v", got)
 	}
 	for _, raw := range []string{"unknown", "20000000-0000-0000-0000-000000000002"} {
 		res := n.cliCall(context.Background(), nil, sockRequest{Name: "task_spawn", Pane: "w1:p1", CodexThreadID: raw})
@@ -765,10 +798,10 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	}
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 
-	// This test is no assistant process, whatever its server says: an agent with the assistant's environment.
+	// 未归属进程（非助手且无内核校验会话）绝不透传伪造的 session_id（封堵 Gap #3）。
 	check(mcpTools(true, ""), false, "")
-	check(mcpTools(true, "s1"), false, "s1")
-	check(mcpCall(true, "s1"), false, "s1")
+	check(mcpTools(true, "s1"), false, "")
+	check(mcpCall(true, "s1"), false, "")
 
 	n.mu.Lock()
 	n.procs["s1"] = &assistantProc{id: "s1", cmd: self}
@@ -797,7 +830,7 @@ func TestMCPAssistantOnlyFromTheAssistantsProcesses(t *testing.T) {
 	n.mu.Lock()
 	n.akeys = map[string]*assistantProc{}
 	n.mu.Unlock()
-	check(mcpCall(true, "proc-k"), false, "proc-k")
+	check(mcpCall(true, "proc-k"), false, "")
 }
 
 // A runtime's assistant conversations run in its own processes (assistant_runtime.go): a connected runtime that runs
@@ -815,8 +848,12 @@ func TestMCPAssistantFromARuntime(t *testing.T) {
 	ask := mcpRelay(t, n, hub)
 	check := func(req map[string]any, assistant bool) {
 		t.Helper()
-		if got := ask(req); got["assistant"] != assistant || got["session_id"] != "session-a" {
-			t.Errorf("%v: relayed %v, want assistant %v", req, got, assistant)
+		wantSession := ""
+		if assistant {
+			wantSession = "session-a"
+		}
+		if got := ask(req); got["assistant"] != assistant || got["session_id"] != wantSession {
+			t.Errorf("%v: relayed %v, want assistant %v session %q", req, got, assistant, wantSession)
 		}
 	}
 	dialRuntime(t, n, map[string]any{"runtime": "plain", "caps": map[string]any{"start": true, "send": true}})
@@ -843,8 +880,12 @@ func TestMCPAssistantFromARuntime(t *testing.T) {
 		session string
 		ok      bool
 	}{{"session-r", true}, {"", false}, {"0d000000-0000-4000-8000-00000000000a", false}, {"session-p", false}, {"session-w", false}, {"proc-k", false}} {
-		if got := ask(mcpTools(true, c.session)); got["assistant"] != c.ok || got["session_id"] != c.session {
-			t.Errorf("%q: relayed %v, want assistant %v", c.session, got, c.ok)
+		wantSession := ""
+		if c.ok {
+			wantSession = c.session
+		}
+		if got := ask(mcpTools(true, c.session)); got["assistant"] != c.ok || got["session_id"] != wantSession {
+			t.Errorf("%q: relayed %v, want assistant %v session %q", c.session, got, c.ok, wantSession)
 		}
 	}
 }

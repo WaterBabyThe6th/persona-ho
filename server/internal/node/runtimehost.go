@@ -55,6 +55,8 @@ type RuntimeHost struct {
 	leaseDisconnectGrace time.Duration                   // zero: runtimeLeaseDisconnectGrace (tests shorten it)
 	pendingReleases      map[string]*pendingLeaseRelease // runtime id -> deferred disconnect release while same instance may reconnect
 	closed               bool                            // Listen context ended; no new deferred timers are armed
+	memTokensMu          sync.Mutex
+	memTokens            map[string]a2aMemToken // 纯内存 256-bit 随机 A2A 票据（永不落盘、重启失效）
 
 	// The daemons it dials (daemons.go), by id: their ids are reserved against runtimes on the socket.
 	dmu        sync.Mutex
@@ -810,7 +812,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// to the runtime (codex_instance_claims.go), a runtime on the socket's only.
 		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		if !h.isDaemon() {
-			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input")
+			features = append(features, "usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "session_pids", "cli_unified")
 			if hello.Caps.Assistant {
 				features = append(features, "assistant_pids")
 				if hello.Caps.AssistantEnvironment && !hello.Caps.RemoteAgent {
@@ -897,9 +899,13 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		if isGuest {
 			mcpSID = n.guestMCPSessionID(p.SessionID)
 		}
+		channel := ""
+		if h.remoteAgent() {
+			channel = "remote_mcp"
+		}
 		query := assistantwire.MCPToolsQuery{
 			SessionID: wireids.SessionID(mcpSID), Assistant: assistant,
-			Guest: isGuest, LeaderOnly: p.LeaderOnly, WithVisibility: true,
+			Guest: isGuest, Channel: channel, LeaderOnly: p.LeaderOnly, WithVisibility: true,
 		}
 		res, err := n.discoverMCP(ctx, query)
 		if err != nil {
@@ -1040,6 +1046,25 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 				p.PIDs = nil
 			}
 			rh.reg.setAssistantPIDs(h, p.PIDs, func(id string) bool { return n != nil && n.runtimeAssistantChat(h, id) })
+		}
+		return
+	}
+	if event == "runtime.session_pids" {
+		var p struct {
+			Sessions map[string]runtimeSessionPIDReport `json:"sessions"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			rh.mu.Lock()
+			defer rh.mu.Unlock()
+			n := rh.node
+			if n == nil {
+				p.Sessions = nil
+			}
+			rh.reg.setSessionPIDs(h, p.Sessions,
+				func(id string) bool { return n != nil && n.runtimeAssistantChat(h, id) },
+				func(id string) bool {
+					return n != nil && !n.isAssistantSession(id) && !n.runtimeAssistant(id)
+				})
 		}
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -17,21 +18,11 @@ import (
 // The tools that load up front, pinned: adding or dropping one is a reviewed change (#7317). Each is still a tool here
 // under that name (a rename would silently defer it), but for the Lark extension's lark_*, which are not in this repository.
 func TestCoreToolsPinned(t *testing.T) {
-	want := []string{
-		"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",
-		"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
-		"kb_get", "kb_list", "kb_search", "kb_update", "lark_chats", "lark_image", "lark_messages", "lark_search", "larkcli_chats",
-		"larkcli_messages", "larkcli_search", "list_followups", "machines_list", "model_profiles_list", "notify_user",
-		"persona_settings", "schedule_followup", "schedule_routine", "supervision_finish", "task_plan", "task_review",
-		"task_scope", "todo_get", "todo_list", "todo_update",
-	}
+	want := []string{"ask_user", "notify_user", "supervision_finish"}
 	if !slices.Equal(coreTools, want) {
 		t.Fatalf("core tools changed:\n got %q\nwant %q", coreTools, want)
 	}
 	for _, name := range coreTools {
-		if strings.HasPrefix(name, "lark_") {
-			continue
-		}
 		func() {
 			defer func() {
 				if recover() != nil {
@@ -85,9 +76,12 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 		return got
 	}
 	got := list("o1", true, false)
-	for name, deferred := range map[string]bool{"agent_read": false, "ask_user": false, "lark_chats": false, "task_plan": false,
+	for name, deferred := range map[string]bool{
+		"ask_user": false, "notify_user": false, "supervision_finish": false,
+		"agent_read": true, "lark_chats": true, "task_plan": true,
 		"inbox_move": true, "view_show": true, "task_plan_withdraw": true, "lark_agent_reply": true, "computer_run": true,
-		"conn_read": true} {
+		"conn_read": true,
+	} {
 		if d, ok := got[name]; !ok || d != deferred {
 			t.Errorf("%s: listed %v, deferred %v; want deferred %v", name, ok, d, deferred)
 		}
@@ -235,17 +229,15 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 		v.Main = "main0001"
 		v.Leaders = []string{"lead0001", "main0001"} // main is still main even if present here
 	})
-	wantLeader := []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
-	if !slices.Equal(leaderCoreTools, wantLeader) {
-		t.Fatalf("leader tool defaults changed: %v", leaderCoreTools)
+	if len(leaderCoreTools) != 0 {
+		t.Fatalf("leader tool defaults changed: %v, want empty", leaderCoreTools)
 	}
 	for _, tc := range []struct {
 		name, session string
-		deferred      bool
 	}{
-		{"leader", "lead0001", false},
-		{"main", "main0001", true},
-		{"ordinary", "side0001", true},
+		{"leader", "lead0001"},
+		{"main", "main0001"},
+		{"ordinary", "side0001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": tc.session})
@@ -260,15 +252,10 @@ func TestToolLoadingUsesTheConversationRole(t *testing.T) {
 			if err := json.Unmarshal(b, &res); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range wantLeader {
-				i := slices.IndexFunc(res.Tools, func(tool proto.Tool) bool { return tool.Name == name })
-				if i < 0 || res.Tools[i].DeferLoading != tc.deferred {
-					t.Errorf("%s: tool absent or deferred incorrectly (index %d, want %v)", name, i, tc.deferred)
-				}
-			}
 			for _, tool := range res.Tools {
-				if slices.Contains(coreTools, tool.Name) && tool.DeferLoading {
-					t.Errorf("shared core tool %s was deferred", tool.Name)
+				wantDeferred := !slices.Contains(coreTools, tool.Name)
+				if tool.DeferLoading != wantDeferred {
+					t.Errorf("%s: deferred=%v, want %v", tool.Name, tool.DeferLoading, wantDeferred)
 				}
 			}
 		})
@@ -337,5 +324,124 @@ func TestWorkGuideScheduledPreflightKeepsOriginalTools(t *testing.T) {
 	}
 	if grantSafeTools["work_tools_search"] {
 		t.Fatal("discovery should not authorize a scheduled dispatch")
+	}
+}
+
+type unifiedCLICapDevs struct {
+	Devices
+	announced map[string]map[string]bool
+}
+
+func (d *unifiedCLICapDevs) NodeAnnounced(id, capability string) bool {
+	return d.announced[id][capability]
+}
+
+// TestMCPSurfaceNegotiationAndFallback 验证能力协商与默认 auto 模式收口：
+// - 新节点（cli_unified_v1 + session_pid_attest_v1）：Coding Agent 0 工具，主会话仅 3 工具，channel="cli" 返回全量目录；
+// - 旧节点（未声明能力）：平滑回退旧 MCP 面；
+// - Guest 与 Codex 只读沙箱：始终保留各自 MCP 兜底；
+// - assistant.mcp_surface_mode 可在 auto / minimal / legacy 间切换。
+func TestMCPSurfaceNegotiationAndFallback(t *testing.T) {
+	ft := newFleetTest(t)
+	ft.f.hello.Assistant.MachineID = "mac"
+	s := ft.s
+	s.SetExtensions(deferringExt{&guestExt{}})
+	ctx := t.Context()
+
+	capDevs := &unifiedCLICapDevs{
+		Devices: s.devs,
+		announced: map[string]map[string]bool{
+			"mac": {
+				nodeproto.UnifiedCLI:       true,
+				nodeproto.SessionPIDAttest: true,
+			},
+		},
+	}
+	s.devs = capDevs
+
+	if err := s.guestSet(ctx, "mac", "g1", []string{"lark_agent_reply", "lark_chats"}); err != nil {
+		t.Fatal(err)
+	}
+
+	queryTools := func(machine string, req map[string]any) []string {
+		t.Helper()
+		raw, _ := json.Marshal(req)
+		out, handled, err := s.NodeRequest(ctx, machine, "mcp.tools", raw)
+		if err != nil || !handled {
+			t.Fatalf("mcp.tools(%v): err=%v handled=%v", req, err, handled)
+		}
+		b, _ := json.Marshal(out)
+		var res struct {
+			Tools []proto.Tool `json:"tools"`
+		}
+		if err := json.Unmarshal(b, &res); err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(res.Tools))
+		for _, tl := range res.Tools {
+			names = append(names, tl.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
+
+	// 1. 新能力节点 + 默认 auto 模式：Coding Agent MCP 归零
+	agentMCP := queryTools("mac", map[string]any{"assistant": false, "session_id": "a1"})
+	if len(agentMCP) != 0 {
+		t.Fatalf("new node auto mode Coding Agent MCP = %v, want 0 tools", agentMCP)
+	}
+
+	// 2. 新能力节点 + 默认 auto 模式：主会话 MCP 仅保留 ask_user / notify_user / supervision_finish 3 项
+	asstMCP := queryTools("mac", map[string]any{"assistant": true, "session_id": "o1"})
+	wantMinimal := []string{"ask_user", "notify_user", "supervision_finish"}
+	if !slices.Equal(asstMCP, wantMinimal) {
+		t.Fatalf("new node auto mode Assistant MCP = %v, want %v", asstMCP, wantMinimal)
+	}
+
+	// 3. 同一节点上 channel="cli"（cli.catalog）返回完整授权工具目录
+	asstCLI := queryTools("mac", map[string]any{"assistant": true, "session_id": "o1", "channel": "cli"})
+	if !slices.Contains(asstCLI, "agents_list") || !slices.Contains(asstCLI, "task_plan") || len(asstCLI) < 20 {
+		t.Fatalf("cli.catalog for assistant too small: len=%d", len(asstCLI))
+	}
+	agentCLI := queryTools("mac", map[string]any{"assistant": false, "session_id": "a1", "channel": "cli"})
+	if !slices.Contains(agentCLI, "report_to_supervisor") || !slices.Contains(agentCLI, "todo_decisions") {
+		t.Fatalf("cli.catalog for agent missing agent tools: %v", agentCLI)
+	}
+
+	// 4. Guest 会话在新节点上必须保留白名单 MCP（无 Shell）
+	guestMCP := queryTools("mac", map[string]any{"assistant": true, "session_id": "g1", "guest": true})
+	if len(guestMCP) == 0 || !slices.Contains(guestMCP, "lark_chats") {
+		t.Fatalf("guest MCP on new node = %v, want guest whitelist preserved", guestMCP)
+	}
+
+	// 5. Codex readonly OS 沙箱在新节点上平滑回退 MCP
+	codexReadonlyMCP := queryTools("mac", map[string]any{"assistant": false, "session_id": "c1", "sandbox_readonly": true})
+	if !slices.Contains(codexReadonlyMCP, "report_to_supervisor") {
+		t.Fatalf("codex readonly sandbox MCP fallback = %v, want agent tools", codexReadonlyMCP)
+	}
+
+	// 6. 旧节点（未声明 cli_unified_v1 / session_pid_attest_v1）在 auto 模式下平滑回退全量 MCP
+	capDevs.announced["mac"] = map[string]bool{}
+	oldAgentMCP := queryTools("mac", map[string]any{"assistant": false, "session_id": "a1"})
+	if !slices.Contains(oldAgentMCP, "report_to_supervisor") {
+		t.Fatalf("old node auto mode Coding Agent fallback = %v, want agent tools", oldAgentMCP)
+	}
+	oldAsstMCP := queryTools("mac", map[string]any{"assistant": true, "session_id": "o1"})
+	if !slices.Contains(oldAsstMCP, "agents_list") {
+		t.Fatalf("old node auto mode Assistant fallback = %v, want full tools", oldAsstMCP)
+	}
+
+	// 7. assistant.mcp_surface_mode = "legacy" 可强制回退；"minimal" 可强制收口
+	capDevs.announced["mac"] = map[string]bool{nodeproto.UnifiedCLI: true, nodeproto.SessionPIDAttest: true}
+	setSettings(t, s, func(v *Settings) { v.MCPSurfaceMode = mcpSurfaceModeLegacy })
+	legacyOverride := queryTools("mac", map[string]any{"assistant": true, "session_id": "o1"})
+	if !slices.Contains(legacyOverride, "agents_list") {
+		t.Fatalf("mcp_surface_mode=legacy = %v, want full tools", legacyOverride)
+	}
+	capDevs.announced["mac"] = map[string]bool{}
+	setSettings(t, s, func(v *Settings) { v.MCPSurfaceMode = mcpSurfaceModeMinimal })
+	minimalOverride := queryTools("mac", map[string]any{"assistant": false, "session_id": "a1"})
+	if len(minimalOverride) != 0 {
+		t.Fatalf("mcp_surface_mode=minimal agent = %v, want 0 tools", minimalOverride)
 	}
 }

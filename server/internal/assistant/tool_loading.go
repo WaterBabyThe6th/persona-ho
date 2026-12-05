@@ -3,9 +3,13 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,24 +21,25 @@ import (
 // running conversation is sent its new list at once; one whose personad mcp is older than tool refresh lists its tools
 // only when its process starts, and keeps them until it restarts.
 
-// coreTools are the tools assistant conversations call often: those called at least 5 times in 30 days of one
-// install's assistant conversations, less the ones whose every call failed for want of setup (mail_accounts with no
-// mail account, ask_escalate with no leader). The Lark tools are listed under both of their names: the Lark extension's
-// and the lark-cli connector's (connector/larkcli). New tools are deferred by default. The Task Kernel experiment
-// adjusts the eager task tools in withToolLoading.
+// coreTools 收口为主会话最小核心交互 MCP 工具（仅保留三端 transcript 强耦合与长阻塞保活的 3 项，其余工具全部收敛进统一 `persona` CLI）。
 var coreTools = []string{
-	"agent_archive", "agent_interrupt", "agent_read", "agent_send", "agent_start", "agent_supervise", "agents_list",
-	"ask_user", "cancel_followup", "conversation_read", "conversation_send", "conversations_list", "interaction_answer",
-	"kb_get", "kb_list", "kb_search", "kb_update", "lark_chats", "lark_image", "lark_messages", "lark_search", "larkcli_chats",
-	"larkcli_messages", "larkcli_search", "list_followups", "machines_list", "model_profiles_list", "notify_user",
-	"persona_settings", "schedule_followup", "schedule_routine", "supervision_finish", "task_plan", "task_review",
-	"task_scope", "todo_get", "todo_list", "todo_update",
+	"ask_user", "notify_user", "supervision_finish",
 }
 
-// leaderCoreTools supplement the shared defaults for current direction supervisors.
-// agent_transfer lets a lead hand off its own open tasks (#13192). Task Kernel
-// moves it to discovery with the other less frequent tools.
-var leaderCoreTools = []string{"agent_transfer", "leader_progress", "todo_create", "ask_escalate", "direction_name"}
+// leaderCoreTools 在统一 CLI 收口后不再向主/主管会话每轮预加载额外 MCP schema。
+var leaderCoreTools = []string{}
+
+// minimalAssistantMCPTools 是新能力节点（cli_unified_v1 + session_pid_attest_v1）在默认 auto / minimal 模式下，
+// 主会话/助手保留的最小 MCP 暴露面；Coding Agent 在同条件下暴露 0 个 Persona MCP 工具。
+var minimalAssistantMCPTools = []string{"ask_user", "notify_user", "supervision_finish"}
+
+const (
+	mcpSurfaceModeAuto    = "auto"
+	mcpSurfaceModeMinimal = "minimal"
+	mcpSurfaceModeLegacy  = "legacy"
+)
+
+var mcpSurfaceModes = []string{mcpSurfaceModeAuto, mcpSurfaceModeMinimal, mcpSurfaceModeLegacy}
 
 // The operations taught by persona-work. Match built-in names exactly: an
 // extension sharing a prefix must keep its own loading policy.
@@ -114,4 +119,84 @@ func (s *Service) setLoadAllTools(ctx context.Context, v json.RawMessage) (*ownC
 		return out, err
 	}
 	return change, nil
+}
+
+// mcpSurfaceMode 返回当前生效的 MCP 工具暴露面模式（默认 "auto"）。
+func (s *Service) mcpSurfaceMode(ctx context.Context) string {
+	switch strings.ToLower(strings.TrimSpace(s.settings(ctx).MCPSurfaceMode)) {
+	case mcpSurfaceModeMinimal:
+		return mcpSurfaceModeMinimal
+	case mcpSurfaceModeLegacy:
+		return mcpSurfaceModeLegacy
+	default:
+		return mcpSurfaceModeAuto
+	}
+}
+
+// nodeSupportsUnifiedCLI 检查目标机器节点是否同时声明了 cli_unified_v1 与 session_pid_attest_v1 能力。
+// 未声明能力的旧节点或测试桩返回 false，平滑回退旧 MCP 工具面。
+func (s *Service) nodeSupportsUnifiedCLI(machine string) bool {
+	if machine == "" {
+		return false
+	}
+	nodes, ok := s.physicalDevices().(nodeAnnouncer)
+	if !ok {
+		return false
+	}
+	return nodes.NodeAnnounced(machine, nodeproto.UnifiedCLI) &&
+		nodes.NodeAnnounced(machine, nodeproto.SessionPIDAttest)
+}
+
+// shouldUseMinimalMCPSurface 裁决本次 MCP tools/list 请求是否应收口到最小 MCP 暴露面：
+// - channel == "cli"（cli.catalog）：始终返回 false（暴露该身份完整授权目录）；
+// - channel == "remote_mcp"（无本地 Shell 的远程助手运行时）：返回 false（保留 MCP 通道）；
+// - Guest 会话（禁用内置 Shell 工具）：返回 false（保留白名单 MCP）；
+// - Codex --sandbox read-only（OS 只读沙箱阻断 UDS）：返回 false（保留最小 MCP 兜底）；
+// - assistant.mcp_surface_mode == "legacy"：返回 false；"minimal"：返回 true；
+// - 默认 "auto"：目标节点声明 cli_unified_v1 + session_pid_attest_v1 时返回 true。
+func (s *Service) shouldUseMinimalMCPSurface(ctx context.Context, machine, _ string, _, guest bool) bool {
+	if ch := toolChannelOf(ctx); ch == "cli" || ch == "remote_mcp" {
+		return false
+	}
+	if guest || isSandboxReadonly(ctx) {
+		return false
+	}
+	switch s.mcpSurfaceMode(ctx) {
+	case mcpSurfaceModeLegacy:
+		return false
+	case mcpSurfaceModeMinimal:
+		return true
+	default:
+		return s.nodeSupportsUnifiedCLI(machine)
+	}
+}
+
+func (s *Service) setMCPSurfaceMode(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	var mode string
+	if err := json.Unmarshal(v, &mode); err != nil || !slices.Contains(mcpSurfaceModes, strings.ToLower(strings.TrimSpace(mode))) {
+		return nil, errors.New("value must be auto, minimal or legacy")
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	before := s.mcpSurfaceMode(ctx)
+	if mode == before {
+		return &ownChange{summary: "assistant.mcp_surface_mode is unchanged"}, nil
+	}
+	if s.store() == nil {
+		return nil, errors.New("no database on this hub")
+	}
+	return &ownChange{
+		cardText: func(l i18n.Lang) string {
+			return i18n.T(l, "assistant-settings_tool.change_mcp_surface_mode", i18n.Args{"before": before, "after": mode})
+		},
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.updateSettings(ctx, func(v *Settings) error {
+				v.MCPSurfaceMode = mode
+				return nil
+			}); err != nil {
+				return "", err
+			}
+			s.mcpChanges.notify()
+			return fmt.Sprintf("assistant.mcp_surface_mode is %s: running conversations are sent their updated tool list now.", mode), nil
+		},
+	}, nil
 }

@@ -55,6 +55,7 @@
   "change_claude_interactive": "「Claude のチャットを対話型 Claude Code で動かす」：{before} → {after}",
   "title_load_all_tools": "Persona のツールを最初からすべて読み込む",
   "change_load_all_tools": "「Persona のツールを最初からすべて読み込む」：{before} → {after}",
+  "change_mcp_surface_mode": "「MCP ツール公開面モード」：{before} → {after}",
   "title_agent_tasks": "Persona が開始した Agent はすべて監督付きタスクにする",
   "change_agent_tasks": "「Persona が開始した Agent はすべて監督付きタスクにする」：{before} → {after}",
   "title_task_lessons": "完了したタスクから学ぶ",

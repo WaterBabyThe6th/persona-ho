@@ -103,6 +103,7 @@ func (n *Node) listenOnce(ctx context.Context) (net.Listener, error) {
 	}
 	// A restart that left a mark (restartmark.go) is over: this node serves the socket.
 	clearRestartMark()
+	n.ensurePersonaCLILink()
 	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil { // before any personad launch reads it
 		n.logf("launch key: %v", err)
 	}
@@ -267,43 +268,40 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		resp = n.secretEnvFor(req)
 	case "mcp.tools":
 		if req.A2AToken != "" {
-			resp = n.scopedA2AMCP(ctx, req)
+			resp = n.scopedA2AMCPConn(ctx, c, req)
 			break
 		}
-		// The assistant's only when the node says so too (clicall.go mcpSession).
-		session, assistant, rt := n.mcpSession(c, req)
-		if assistant {
-			session = n.canonicalAssistantSession(session)
+		// 统一走内核态 resolveCaller 裁决，绝不盲信 req.SessionID / req.Assistant / req.Pane / req.CodexThreadID。
+		id := n.resolveCaller(ctx, c, req)
+		session, assistant, rt := id.SessionID, req.Assistant && id.IsAssistant(), id.Runtime
+		// 当非助手连接器处于不支持 SO_PEERCRED 的平台或旧外部无归属 MCP 探测时，未归属调用一律清空 session 与 assistant。
+		guestTools := id.GuestTools
+		if guestTools == nil && session != "" {
+			guestTools = n.guestOf(session)
 		}
-		if session == "" && !assistant {
-			if req.CodexThreadID != "" {
-				session = n.taskCodexCaller(req.CodexThreadID)
-			} else {
-				session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
-			}
+		if guestTools == nil && req.SessionID != "" {
+			guestTools = n.guestOf(req.SessionID)
 		}
-		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
-		guestTools := n.guestOf(session)
-		guest := req.Guest || guestTools != nil
+		guest := id.IsGuest() || req.Guest || guestTools != nil
 		mcpSID := session
 		if guestTools != nil {
 			mcpSID = n.guestMCPSessionID(session)
 		}
 		params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
 		params.CallerCwd = n.mcpCallerCwd(c, session)
+		params.SandboxReadonly = n.isReadonlyCodexSandbox(session)
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
 		params.ToolSet = req.ToolSet
+		if params.ToolSet == "" && id.ToolSet != "" {
+			params.ToolSet = id.ToolSet
+		}
 		res, err := n.discoverMCP(ctx, params)
 		if err != nil {
 			resp = map[string]any{"tools": []proto.Tool{}, "error": err.Error()}
 		} else {
-			// A runtime's assistant conversation (Antigravity) lists its tools here, through `personad mcp`, not on the
-			// runtime socket: the command gates' tools are its own, as there (runtimehost.go). Claude Code's assistant
-			// runs those commands with Bash, through its hook. Only a full list: an unchanged one keeps what was sent.
-			// shortcut: a gate that comes or goes while the hub's tools stay the same shows at their next change.
 			visibility := discoveryVisibility(res)
-			if res.Tools != nil && rt != nil && !guest && req.ToolSet == "" && res.Error == "" {
+			if res.Tools != nil && rt != nil && assistant && !guest && params.ToolSet == "" && res.Error == "" {
 				res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 			}
 			if res.Tools != nil && guestTools != nil {
@@ -316,55 +314,54 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 				MCPToolsReply: res, Session: wireids.SessionID(session), HideWorkSearch: !visibility.Allows(assistantwire.MCPWorkSearchTool),
 			}
 		}
-	case "cli.call": // personad tg: the node, not the caller, says whether it is the assistant (clicall.go)
+	case "cli.catalog": // 统一 CLI 工具目录自发现（caller_auth.go）
+		resp = n.cliCatalog(ctx, c, req)
+	case "operator.auth.login": // 宿主机人类终端纯内存 Phone-Approved Operator Lease 申请（operator_auth.go）
+		resp = n.handleOperatorAuthLogin(ctx, c, req)
+	case "operator.auth.status":
+		resp = n.handleOperatorAuthStatus(c)
+	case "operator.auth.logout":
+		resp = n.handleOperatorAuthLogout(c)
+	case "cli.call": // 统一 CLI 工具调用：100% 经内核 resolveCaller 鉴权（clicall.go / caller_auth.go）
 		resp = n.cliCall(ctx, c, req)
 	case "mcp.call":
 		req.Name = compat.MCPToolIdentity(req.Name)
 		if req.A2AToken != "" {
-			resp = n.scopedA2AMCP(ctx, req)
+			resp = n.scopedA2AMCPConn(ctx, c, req)
 			break
 		}
 		var res proto.ToolResult
-		session, assistant, rt := n.mcpSession(c, req)
-		if assistant {
-			session = n.canonicalAssistantSession(session)
-		}
-		sid := n.mcpCaller(req.Name, session, req.Pane, assistant)
-		if session == "" && !assistant && req.CodexThreadID != "" && slices.Contains(callerTools, req.Name) {
-			sid = n.taskCodexCaller(req.CodexThreadID)
-		}
+		// 统一走内核态 resolveCaller 裁决，绝不盲信 req.SessionID / req.Assistant / req.Pane / req.CodexThreadID。
+		id := n.resolveCaller(ctx, c, req)
+		sid, assistant, rt := id.SessionID, req.Assistant && id.IsAssistant(), id.Runtime
 		a2aScoped := assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name)
-		// A runtime's assistant conversation names its own session: a process of another conversation's worker does
-		// not get to act as this one (todo_create filed under the wrong chat). Check req.SessionID as well because
-		// mcpAssistantOf locks known runtime workers to their own attested session_id.
-		if rt != nil && assistant && !a2aScoped && (n.runtimeCallerImpersonates(c, rt, sid) || (req.SessionID != "" && n.runtimeCallerImpersonates(c, rt, req.SessionID))) {
-			impersonated := sid
-			if req.SessionID != "" && n.runtimeCallerImpersonates(c, rt, req.SessionID) {
-				impersonated = req.SessionID
-			}
-			n.logf("mcp.call %s: the caller is another assistant conversation's process than %s: refused", req.Name, short(impersonated))
+		// 若同运行时另一个助手 worker 尝试跨会话冒充 req.SessionID，显式拦截并记审计日志。
+		if rt != nil && assistant && !a2aScoped && req.SessionID != "" &&
+			n.canonicalAssistantSession(req.SessionID) != sid && n.runtimeCallerImpersonates(c, rt, req.SessionID) {
+			n.logf("mcp.call %s: the caller is another assistant conversation's process than %s: refused", req.Name, short(req.SessionID))
 			resp = proto.TextResult("this process belongs to another assistant conversation", true)
 			break
 		}
 		if a2aScoped {
-			// Pass the caller's explicit session claim (not the pane guess from mcpCaller)
-			// so a live Claude process's sessions/<pid>.json wins over a stale pane binding.
-			claimed := session
-			if claimed == "" && !assistant && req.CodexThreadID != "" {
-				claimed = sid
+			if id.Kind == callerUnattributed || sid == "" || (id.IsAssistant() && id.ToolSet == roundToolSet) {
+				resp = proto.TextResult(verifiedSessionRequiredMsg(req.Name), true)
+				break
 			}
-			sid, assistant = n.a2aCaller(ctx, c, req, claimed)
-			if sid == "" {
+			// 若调用方显式声明了与内核裁决不一致的 session_id，拒绝越权请求。
+			if req.SessionID != "" && n.canonicalAssistantSession(req.SessionID) != sid && req.SessionID != sid {
 				resp = proto.TextResult(verifiedSessionRequiredMsg(req.Name), true)
 				break
 			}
 		}
 		viewSession := sid
-		if viewSession == "" && !assistant && req.Pane != "" {
-			viewSession = n.paneCaller(req.Pane)
+		guestTools := id.GuestTools
+		if guestTools == nil && sid != "" {
+			guestTools = n.guestOf(sid)
 		}
-		guestTools := n.guestOf(sid)
-		guest := req.Guest || guestTools != nil
+		if guestTools == nil && req.SessionID != "" {
+			guestTools = n.guestOf(req.SessionID)
+		}
+		guest := id.IsGuest() || req.Guest || guestTools != nil
 		if guestTools != nil && !slices.Contains(guestTools, req.Name) {
 			resp = toolVisibilityDenied()
 			break
@@ -375,7 +372,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		}
 		// A command gate's tool runs here for one of the runtime's assistant conversations only, as on the runtime
 		// socket (runtimehost.go): through the gate (larkCheck), then the skill's script.
-		if rt != nil && !guest && req.ToolSet == "" && n.runtimeAssistantChat(rt, sid) && n.runtimeWorkerCaller(c, rt, sid) {
+		if rt != nil && assistant && !guest && req.ToolSet == "" && n.runtimeAssistantChat(rt, sid) && n.runtimeWorkerCaller(c, rt, sid) {
 			if g := n.gateTool(req.Name); g != nil {
 				if !n.localToolVisible(ctx, sid, req.Name) {
 					resp = toolVisibilityDenied()
@@ -395,11 +392,12 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			params["visibility_session_id"] = viewSession
 		}
 		n.putMCPCallerCwd(c, params, sid)
-		// Only attach live source_permission when the caller is not making a mismatched session claim.
 		if assistant || req.SessionID == "" || n.canonicalAssistantSession(req.SessionID) == sid {
 			n.putSourcePermission(c, params, sid, req.Name, req.Args)
 		}
-		if origin := n.assistantOrigin(sid); origin != "" {
+		if origin := id.Origin; origin != "" {
+			params["origin"] = origin
+		} else if origin := n.assistantOrigin(sid); origin != "" {
 			params["origin"] = origin
 		}
 		if req.WaitUpdates {

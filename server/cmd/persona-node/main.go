@@ -40,6 +40,12 @@ func isHelpArg(a string) bool {
 
 func main() {
 	modelhttp.SetVersion(version)
+	if nodecmd.IsPersonaCLIArgv0(os.Args[0]) {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := nodecmd.RunPersonaCLI(ctx, os.Args[1:])
+		stop()
+		os.Exit(code)
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, nodecmd.Named(usage))
 		os.Exit(2)

@@ -61,6 +61,7 @@ type Node struct {
 	managerRouteLeases    atomic.Bool
 	routeFences           routeFenceState
 	netTunnels            netTunnelState
+	operatorLeases        operatorLeaseStore
 
 	// The assistant's one memory (memory_merge.go), both under memoryMu: per project key, the other profiles' notes
 	// already merged, and when a merge that failed is tried again.

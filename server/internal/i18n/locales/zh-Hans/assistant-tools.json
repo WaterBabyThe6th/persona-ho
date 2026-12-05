@@ -5,5 +5,6 @@
   "agent_modes_bypass_card": "修改 {agent} · {machine} 的会话设置：{changes}（将跳过所有权限提示，必要时在当前轮次结束后重启会话）",
   "autoname_card": "用模型重命名 {agent} · {machine}。当前标题（包括手动起的名字）会被替换，终端标签名不变。",
   "with_model": " · 模型：{model}",
-  "with_tier": " · 预设 {tier}：{runs}"
+  "with_tier": " · 预设 {tier}：{runs}",
+  "operator_auth_card": "授权 {host} 宿主机人类终端（{tty}，PID {pid}）短期 Operator 权限（有效期 {ttl}）。高危写操作仍需单独确认。"
 }
