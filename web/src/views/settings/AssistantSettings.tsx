@@ -13,6 +13,7 @@ import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../..
 import { applyAssistantDictationConfig, type DictationMode } from "../../lib/dictation-config";
 import type { HubExtension } from "../../lib/extensions";
 import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
+import { listAgentMasks, type AgentMask } from "../../lib/agent-masks";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { mainRuntimeDetails, type MainExecution } from "../../lib/main-runtime";
 import { PERMISSION_MODES } from "../../lib/session-actions";
@@ -54,6 +55,11 @@ interface AssistantState extends AgentAutoNamingState {
   /** The main chat and the node it is routed through (not where it runs: `MainExecution`'s location). */
   main?: string;
   main_machine_id?: string;
+  main_mask?: string;
+  main_mask_name?: string;
+  main_mask_icon?: string;
+  main_mask_color?: string;
+  main_mask_missing?: boolean;
   launcher?: string;
   cwd?: string;
   timezone?: string;
@@ -311,6 +317,26 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
   const [startBusy, setStartBusy] = useState(false);
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [readonlyBusy, setReadonlyBusy] = useState(false);
+  const [masks, setMasks] = useState<AgentMask[] | null>(null);
+  const [mainMaskBusy, setMainMaskBusy] = useState(false);
+  const setMainMask = async (maskId: string) => {
+    setMainMaskBusy(true);
+    try {
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { main_mask: maskId } });
+      if (r.manager !== manager || (r.main_mask ?? "") !== maskId) throw new Error(t("settings-assistantsettings.main_mask_unconfirmed"));
+      setInfo((i) => i ? {
+        ...i,
+        main_mask: r.main_mask ?? "",
+        main_mask_name: r.main_mask_name,
+        main_mask_icon: r.main_mask_icon,
+        main_mask_color: r.main_mask_color,
+        main_mask_missing: r.main_mask_missing,
+      } : i);
+      void refreshAssistant().catch(() => {});
+    } catch (e) {
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally { setMainMaskBusy(false); }
+  };
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const setWorkspacePreference = async (value: "prefer-existing" | "prefer-new") => {
     setWorkspaceBusy(true);
@@ -710,7 +736,13 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
 
   const load = () => {
     setError("");
-    scopedApi<AssistantState>("/assistant").then(r => { setInfo(r); if (r.manager === manager && manager === defaultId && owner === credentialOwner()) applyAssistantDictationConfig(r); }, (e) => setError(errorText(e)));
+    scopedApi<AssistantState>("/assistant").then(r => {
+      setInfo(r);
+      if (r.manager === manager && manager === defaultId && owner === credentialOwner()) applyAssistantDictationConfig(r);
+      if (typeof r.main_mask === "string") {
+        listAgentMasks({ manager }).then(setMasks, () => setMasks([]));
+      }
+    }, (e) => setError(errorText(e)));
     scopedApi<MainExecution>("/assistant?view=main-runtime").then(setExecution, () => setExecution(null));
     scopedApi<{ tasks: Task[] }>("/assistant/tasks").then((r) => setTasks(r.tasks ?? []), () => setTasks([]));
     void loadMemory();
@@ -1055,6 +1087,51 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
       </SettingsChapter>
 
       <SettingsChapter id="models-permissions" title={t("settings-toc.assistant_models_permissions")}>
+      {typeof info?.main_mask === "string" && (
+        <Group
+          anchor="main-mask"
+          title={t("settings-assistantsettings.main_mask_title")}
+          footer={t("settings-assistantsettings.main_mask_footer")}
+          right={
+            <a
+              href={BASE + settingsHref("agents", null, false, explicitManager) + "#agent-masks"}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                navigate(settingsHref("agents", null, false, explicitManager) + "#agent-masks");
+              }}
+              className="text-submeta font-medium text-accent-ink hover:underline"
+            >
+              {t("settings-assistantsettings.main_mask_manage")}
+            </a>
+          }
+        >
+          <Row
+            anchor="main-mask-select"
+            label={t("settings-assistantsettings.main_mask_label")}
+            hint={masks !== null && masks.length === 0 ? t("settings-assistantsettings.main_mask_empty_hint") : t("settings-assistantsettings.main_mask_hint")}
+            wrapHint
+            stackOnNarrow
+          >
+            <select
+              aria-label={t("settings-assistantsettings.main_mask_label")}
+              data-testid="assistant-main-mask-select"
+              value={info.main_mask}
+              disabled={info.manager !== manager || mainMaskBusy}
+              className={cx(settingsFieldClass, "w-full sm:w-auto")}
+              onChange={(e) => void setMainMask(e.target.value)}
+            >
+              <option value="">{t("settings-assistantsettings.main_mask_none")}</option>
+              {info.main_mask !== "" && info.main_mask_missing && (
+                <option value={info.main_mask}>{t("settings-assistantsettings.main_mask_missing", { id: info.main_mask })}</option>
+              )}
+              {(masks ?? []).map((mask) => (
+                <option key={mask.id} value={mask.id}>{mask.name} ({mask.id})</option>
+              ))}
+            </select>
+          </Row>
+        </Group>
+      )}
       <Group title={t("settings-nav.tab_model_config")}>
         <a href={BASE + settingsHref("models", "agent.new", false, null, "model-config")} className="flex items-center justify-between px-4 py-3 text-[13px] text-ink hover:bg-hover">
           <span>{t("settings-assistantsettings.task_models")}</span><Icon name="chevronRight" size={12} className="text-ink-3" />

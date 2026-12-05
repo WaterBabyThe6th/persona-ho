@@ -2242,6 +2242,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		Tags      []string `json:"tags"`
 		Quote     string   `json:"quote"`
 		Tier      string   `json:"tier"`
+		Mask      string   `json:"mask"`
 		Pin       bool     `json:"pin"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -2286,6 +2287,15 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		}
 		preset = tierChoice.Tier
 	}
+	var mask db.AgentMask
+	a.Mask = strings.TrimSpace(a.Mask)
+	if a.Mask != "" {
+		// 先校验面具存在性，未知面具在消耗中继额度前即返回自愈清单。
+		mask, _, err = s.resolveMaskForStart(ctx, a.Mask)
+		if err != nil {
+			return "", err
+		}
+	}
 	counted := time.Now()
 	hop, _, err := s.relayAllowedOn(s.relayRouteFor(ctx, self), self, relayNewKey, counted) // an opening message is a request, never an answer
 	if err != nil {
@@ -2307,8 +2317,26 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	if err != nil {
 		return "", err
 	}
+	// 严格遵循 explicit > mask > tier > system default：
+	// conversation_new 仅有 mask 与 tier，先套用 mask 默认，再用 tier 补齐仍为空的字段。
+	startLauncher, startModel, startEffort, startPerm := "", "", "", ""
+	if mask.ID != "" {
+		applyMaskToStart(mask, "", &startLauncher, &startModel, &startEffort, &startPerm)
+	}
+	tierLauncherPicked := false
+	if startLauncher == "" && preset.Launcher != "" {
+		startLauncher = preset.Launcher
+		tierLauncherPicked = true
+	}
+	// 仅在最终启动器与 tier 一致（或由 tier 补齐）时继承 tier.Model，避免跨启动器模型混配。
+	if startModel == "" && preset.Model != "" && (startLauncher == "" || startLauncher == preset.Launcher) {
+		startModel = preset.Model
+	}
+	if startEffort == "" && preset.Effort != "" {
+		startEffort = preset.Effort
+	}
 	c, err := s.startSignedIn(sctx, StartParams{Text: prompts.MessageSourceText(relayText(msg), msg.source()), MachineID: targetMachine, Space: space, Origin: OriginSpawned, OriginRef: self,
-		Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, RequireLauncher: a.Tier != ""})
+		Mask: a.Mask, Launcher: startLauncher, Model: startModel, Effort: startEffort, PermissionMode: startPerm, RequireLauncher: a.Tier != "" && tierLauncherPicked})
 	if err != nil {
 		return "", err
 	}

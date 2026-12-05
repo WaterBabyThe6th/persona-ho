@@ -399,6 +399,12 @@ func (d *DB) GetSessionMask(ctx context.Context, machineID, sessionID string) (S
 	return m, err
 }
 
+// DeleteSessionMask removes the recorded mask for a machine/session pair.
+func (d *DB) DeleteSessionMask(ctx context.Context, machineID, sessionID string) error {
+	_, err := d.pool.Exec(ctx, `DELETE FROM session_masks WHERE machine_id = $1 AND session_id = $2`, machineID, sessionID)
+	return err
+}
+
 // ListSessionMasks returns all recorded session masks ordered by updated_at DESC.
 func (d *DB) ListSessionMasks(ctx context.Context) ([]SessionMask, error) {
 	rows, err := d.pool.Query(ctx, `SELECT machine_id, session_id, mask_id, mask_name, updated_at

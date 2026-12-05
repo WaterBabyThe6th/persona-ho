@@ -204,6 +204,10 @@ function sampleTree(includeDone = true): AgentTreeResponse {
     parent_id: "root",
     depth: 1,
     title: "Persona Self-Iteration",
+    mask_id: "self-dev-lead",
+    mask_name: "Self-Dev Lead",
+    mask_icon: "spark",
+    mask_color: "blue",
     status: "idle",
     current_activity: "Coordinating Round 3",
     output_preview: "Round 3 tree view started",
@@ -724,6 +728,25 @@ describe("AgentTree view", () => {
     });
     expect(host.querySelector('[data-testid="tree-detail-panel"]')?.getAttribute("data-detail-mode")).toBe("overview");
     expect(host.querySelector('[data-testid="tree-detail-overview"]')).not.toBeNull();
+  });
+
+  it("displays the bound mask badge on the main conversation node and overview detail panel", async () => {
+    mockApi.mockResolvedValue(sampleTree(true));
+    await act(async () => {
+      root.render(<AgentTree onToggleSidebar={vi.fn()} onNewAgent={vi.fn()} />);
+    });
+    await flush();
+
+    const mainRow = host.querySelector('[data-testid="tree-node-conv:c-persona"]')!;
+    expect(mainRow).not.toBeNull();
+    expect(mainRow.textContent).toContain("Self-Dev Lead");
+
+    await act(async () => {
+      (mainRow as HTMLElement).click();
+    });
+    await flush();
+    const overview = host.querySelector('[data-testid="tree-detail-overview"]')!;
+    expect(overview.textContent).toContain("Self-Dev Lead");
   });
 });
 

@@ -767,6 +767,11 @@ func (s *Service) allOwnSettings() []ownSetting {
 			Value: "a launcher name from this setting's get"},
 			get: s.getLauncher,
 			set: s.setLauncher},
+		{Setting: Setting{Key: "assistant.main_mask", Title: "Main conversation agent mask", Actions: getSet,
+			About: "agent mask id bound to the main conversation (system instructions, managed skills, default launcher/model/effort/permissions); empty string unbinds",
+			Value: "a mask id from agent_masks, or empty string to unbind"},
+			get: s.getMainMask,
+			set: s.setMainMask},
 		{Setting: Setting{Key: "assistant.limit_fallbacks", Title: "Backup launchers for a usage limit", Actions: getSet,
 			About: "[] (the default): a conversation a subscription's usage limit stops waits for the reset, and the main chat, the " +
 				"leaders and the background supervisor are continued a minute after it, as before. A list of the assistant's " +
@@ -1217,7 +1222,7 @@ var settingTitles = map[string]string{modulesKey: "title_modules", standingAutho
 	autoReviewFocusPromptKey:              "title_auto_review_focus_prompt",
 	maxReworkRoundsKey:                    "title_max_rework_rounds",
 	"assistant.task_workspace_preference": "title_task_workspace_preference",
-	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.limit_fallbacks": "title_limit_fallbacks", "assistant.rulebooks": "title_rulebooks",
+	"assistant.start_requested_tasks":     "title_start_requested_tasks", "assistant.launcher": "title_launcher", "assistant.main_mask": "title_main_mask", "assistant.limit_fallbacks": "title_limit_fallbacks", "assistant.rulebooks": "title_rulebooks",
 	"assistant.machine_fallbacks": "title_machine_fallbacks", "assistant.machine_fallback_minutes": "title_machine_fallback_minutes",
 	"assistant.recording_days": "title_recording_days", "assistant.recording_audio_days": "title_recording_audio_days", "assistant.recording_text_days": "title_recording_text_days", "assistant.delivery_gate": "title_delivery_gate", "assistant.done_needs_delivery": "title_done_needs_delivery",
 	"assistant.review_sample_percent": "title_review_sample_percent", "assistant.leaders": "title_leaders", "assistant.briefing_waits": "title_briefing_waits", "assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context", "assistant.main_handoff_skips_background": "title_main_handoff_skips_background", "assistant.chat_reply_relay": "title_chat_reply_relay", chatReplyMutedChatsKey: "title_chat_reply_relay_muted_chats",
@@ -2351,4 +2356,86 @@ func (s *Service) setLauncher(ctx context.Context, v json.RawMessage) (*ownChang
 			}
 			return "New Persona conversations start with " + name + ".", nil
 		}}, nil
+}
+
+func (s *Service) getMainMask(ctx context.Context) (string, error) {
+	now := strings.TrimSpace(s.settings(ctx).MainMask)
+	masks, err := s.listAgentMasks(ctx)
+	if err != nil {
+		return "now: " + orNone(now), nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "now: %s\navailable:\n", orNone(now))
+	if len(masks) == 0 {
+		b.WriteString("(none)\n")
+		return b.String(), nil
+	}
+	for _, m := range masks {
+		fmt.Fprintf(&b, "- %s (%s)\n", m.ID, oneLine(m.Name))
+	}
+	return b.String(), nil
+}
+
+func (s *Service) setMainMask(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	var id string
+	if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		id = ""
+	} else if err := json.Unmarshal(v, &id); err != nil {
+		return nil, errors.New("value must be a mask id string or empty string")
+	}
+	id = strings.TrimSpace(id)
+	var target db.AgentMask
+	if id != "" {
+		mask, err := s.getAgentMask(ctx, id)
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, s.unknownAgentMaskError(ctx, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		target = mask
+	}
+	before := strings.TrimSpace(s.settings(ctx).MainMask)
+	if id == before {
+		return &ownChange{summary: "main conversation mask is unchanged"}, nil
+	}
+	display := func(l i18n.Lang, maskID string) string {
+		if maskID == "" {
+			return i18n.T(l, "assistant-settings_tool.none")
+		}
+		return maskID
+	}
+	return &ownChange{
+		cardText: func(l i18n.Lang) string {
+			return i18n.T(l, "assistant-settings_tool.change_main_mask", i18n.Args{
+				"before": display(l, before),
+				"after":  display(l, id),
+			})
+		},
+		preview:        &settingChangePreview{before: orNone(before), after: orNone(id)},
+		proposalDigest: settingProposalDigest("assistant.main_mask", "set", before, id),
+		apply: func(ctx context.Context) (string, error) {
+			saved, err := s.updateSettingsChecked(ctx, func(st *Settings) error {
+				st.MainMask = id
+				return nil
+			}, func(cur Settings) error {
+				if strings.TrimSpace(cur.MainMask) != before {
+					return fmt.Errorf("%w: assistant.main_mask changed concurrently", approvalops.ErrStale)
+				}
+				return nil
+			})
+			if err != nil {
+				return "", err
+			}
+			s.syncMainSessionMask(context.WithoutCancel(ctx), saved, target)
+			s.settingsChanged(ctx)
+			s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
+				Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
+			})
+			if id == "" {
+				return "Main conversation agent mask unbound; default configuration restored.", nil
+			}
+			return fmt.Sprintf("Main conversation agent mask updated to %s.", id), nil
+		},
+	}, nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -47,6 +48,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		DictationMode                 json.RawMessage `json:"dictation_transcription_mode"`
 		DictationExtension            json.RawMessage `json:"dictation_transcription_extension"`
 		TodosV2QuietHoursPatch        json.RawMessage `json:"todos_v2_quiet_hours"`
+		MainMaskPatch                 json.RawMessage `json:"main_mask"`
 	}
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
@@ -114,6 +116,36 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if !s.explicitSettingsTarget(w, r) {
 			return
 		}
+	}
+	var mainMaskWritten bool
+	var mainMaskID string
+	var mainMaskObj db.AgentMask
+	if in.MainMaskPatch != nil {
+		if !s.explicitSettingsTarget(w, r) {
+			return
+		}
+		trimmed := bytes.TrimSpace(in.MainMaskPatch)
+		if !bytes.Equal(trimmed, []byte("null")) {
+			var parsed string
+			if err := json.Unmarshal(trimmed, &parsed); err != nil {
+				apierr.Write(w, http.StatusBadRequest, errors.New("main_mask must be a string or null"))
+				return
+			}
+			mainMaskID = strings.TrimSpace(parsed)
+		}
+		if mainMaskID != "" {
+			mask, err := s.getAgentMask(ctx, mainMaskID)
+			if errors.Is(err, db.ErrNotFound) {
+				apierr.Write(w, http.StatusBadRequest, s.unknownAgentMaskError(ctx, mainMaskID))
+				return
+			}
+			if err != nil {
+				apierr.Write(w, http.StatusInternalServerError, err)
+				return
+			}
+			mainMaskObj = mask
+		}
+		mainMaskWritten = true
 	}
 	if in.TaskWorkspacePreference != "" && !validWorkspacePreference(in.TaskWorkspacePreference) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("task_workspace_preference must be prefer-existing or prefer-new"))
@@ -676,6 +708,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.DefaultPermissionMode != "" {
 			v.DefaultPermissionMode = in.DefaultPermissionMode
 		}
+		if mainMaskWritten {
+			v.MainMask = mainMaskID
+		}
 		if in.DispatchPolicy != nil {
 			// A non-empty policy was validated above before any other change; empty rules clear it.
 			if len(in.DispatchPolicy.Rules) == 0 {
@@ -715,13 +750,17 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if todoProjectionChanged {
 		s.todoRevisionChanged()
 	}
+	if mainMaskWritten && strings.TrimSpace(saved.MainMask) != strings.TrimSpace(beforeTodoSettings.MainMask) {
+		s.syncMainSessionMask(context.WithoutCancel(ctx), saved, mainMaskObj)
+	}
 	if todoProjectionChanged || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
 		saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() ||
 		saved.agentsHighlightsOn() != beforeTodoSettings.agentsHighlightsOn() ||
 		saved.timelineHighlightsOn() != beforeTodoSettings.timelineHighlightsOn() ||
-		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() {
+		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() ||
+		strings.TrimSpace(saved.MainMask) != strings.TrimSpace(beforeTodoSettings.MainMask) {
 		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
 		})
@@ -751,6 +790,11 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.mcpChanges.notify()   // and the page tool with them, in every open conversation's list (pages_tool.go)
 	}
 	if in.Main != "" && in.Main != "-" && in.Main != before.Main {
+		if strings.TrimSpace(saved.MainMask) != "" {
+			if mask, _, ok := s.resolveMainMask(ctx); ok {
+				s.syncMainSessionMask(context.WithoutCancel(ctx), saved, mask)
+			}
+		}
 		if before.Main != "" {
 			s.handOverMainTasks(context.WithoutCancel(ctx), before.Main, in.Main)  // its open tasks follow the main conversation (main_handover.go)
 			s.handOverMainAlways(context.WithoutCancel(ctx), before.Main, in.Main) // its Always-allow grants follow once (#16158)

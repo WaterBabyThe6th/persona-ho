@@ -150,6 +150,14 @@ func TestAgentSkillsAndMasksCRUD(t *testing.T) {
 		t.Fatalf("ListAllTodoAgents mask columns: %+v, %v", agents, err)
 	}
 
+	// Delete session mask (unbind main/session mask).
+	if err := d.DeleteSessionMask(ctx, "box", "sess-1"); err != nil {
+		t.Fatalf("DeleteSessionMask: %v", err)
+	}
+	if _, err := d.GetSessionMask(ctx, "box", "sess-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSessionMask after delete = %v, want ErrNotFound", err)
+	}
+
 	// Delete mask & skill.
 	if err := d.DeleteAgentMask(ctx, "reviewer"); err != nil {
 		t.Fatalf("DeleteAgentMask: %v", err)

@@ -4258,6 +4258,10 @@ export const Header = memo(function Header({
   const panelBack = useSidePanelBack();
   const mutes = useStore((s) => s.mutes);
   const features = useStore((s) => s.features);
+  const assistantMainMask = useStore((s) => (assistant && main && typeof s.assistant?.main_mask === "string" ? s.assistant : null));
+  const headerMaskLabel = assistantMainMask
+    ? (!assistantMainMask.main_mask_missing ? assistantMainMask.main_mask_name || assistantMainMask.main_mask || "" : "")
+    : session?.mask_name || session?.mask_id || "";
   // archived (the Archived page listed it, or it was archived here): the menu offers Restore instead of archive / delete
   const archived = useArchived(session?.machine_id ?? "", session?.session_id ?? "");
   const [dialog, setDialog] = useState<"info" | "rename" | "space" | "delete" | "side" | null>(null);
@@ -4555,6 +4559,27 @@ export const Header = memo(function Header({
           </h1>
         )}
         {!editing && chrome?.beside}
+        {!editing && headerMaskLabel && (
+          assistant && main ? (
+            <button
+              type="button"
+              data-chat-mask-badge
+              onClick={() => navigate("/settings?tab=assistant#main-mask")}
+              className="ml-1.5 inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-ink transition-opacity hover:opacity-85"
+            >
+              <Icon name="spark" size={10} className="shrink-0" />
+              <span className="truncate">{headerMaskLabel}</span>
+            </button>
+          ) : (
+            <span
+              data-chat-mask-badge
+              className="ml-1.5 inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full bg-inset px-2 py-0.5 text-[11px] font-medium text-ink-2 shadow-hairline"
+            >
+              <Icon name="spark" size={10} className="shrink-0" />
+              <span className="truncate">{headerMaskLabel}</span>
+            </span>
+          )
+        )}
         {!editing && session && !assistant && <BackgroundStallHint session={session} className="ml-1.5 max-w-56 shrink rounded-full px-1.5 py-0.5 text-label @max-[800px]:hidden" />}
       </div>
       {topCenter && <div className="flex min-w-0 flex-1 justify-center lg:hidden">{topCenter}</div>}

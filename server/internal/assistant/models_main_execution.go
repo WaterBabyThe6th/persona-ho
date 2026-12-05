@@ -9,7 +9,8 @@ func (s *Service) mainDefaultExecution(ctx context.Context, machine, session str
 	if err != nil {
 		return err
 	}
-	if record.Binding == (ModelBinding{}) {
+	mask, _, hasMask := s.resolveMainMask(ctx)
+	if record.Binding == (ModelBinding{}) && (!hasMask || mask.Launcher == "") {
 		return nil
 	}
 	launcher, _ := params["launcher"].(string)

@@ -370,4 +370,44 @@ describe("AgentMasksSettings", () => {
     expect(host.querySelector('[data-agent-mask="auditor"]')).not.toBeNull();
     expect(host.querySelector('[data-agent-skill="sec-review"]')).not.toBeNull();
   });
+
+  it("displays Main chat badge and allows binding/unbinding a mask to Main chat", async () => {
+    let mainMask = "";
+    const writes: { manager: string | null; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(input), "http://hub.example.com").pathname;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (path === "/api/v1/agent-masks") return json({ masks: [SAMPLE_MASK] });
+        if (path === "/api/v1/agent-skills") return json({ skills: [] });
+        if (path === "/api/v1/assistant" && method === "GET") {
+          return json({ manager: "assistant", main_mask: mainMask });
+        }
+        if (path === "/api/v1/assistant" && method === "PUT") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as { main_mask?: string };
+          writes.push({ manager: new Headers(init?.headers).get("X-Persona-Manager"), body });
+          mainMask = body.main_mask ?? "";
+          return json({ manager: "assistant", main_mask: mainMask });
+        }
+        return json({});
+      }),
+    );
+
+    act(() => root.render(<AgentMasksSettings />));
+    await flush();
+
+    expect(host.querySelector('[data-testid="agent-mask-main-badge-auditor"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="agent-mask-main-toggle-auditor"]')!.click());
+    await flush();
+
+    expect(writes[0]).toEqual({ manager: "assistant", body: { main_mask: "auditor" } });
+    expect(host.querySelector('[data-testid="agent-mask-main-badge-auditor"]')).not.toBeNull();
+
+    // Unbind Main chat mask
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="agent-mask-main-toggle-auditor"]')!.click());
+    await flush();
+    expect(writes[1]).toEqual({ manager: "assistant", body: { main_mask: "" } });
+    expect(host.querySelector('[data-testid="agent-mask-main-badge-auditor"]')).toBeNull();
+  });
 });

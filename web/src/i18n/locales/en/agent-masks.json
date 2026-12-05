@@ -97,5 +97,12 @@
   "picker_manage": "Manage",
   "picker_hint": "Pick a mask by its description for this task, or leave unset to use default settings.",
   "wearing_mask": "Wearing mask: {name}",
-  "clear_mask": "Clear"
+  "clear_mask": "Clear",
+  "main_badge": "Main chat",
+  "main_set": "Use for Main",
+  "main_unbind": "Unbind Main",
+  "main_bound_toast": "Bound “{name}” to Main chat.",
+  "main_unbound_toast": "Unbound Main chat mask.",
+  "assistant_picker_label": "Conversation Mask",
+  "assistant_picker_hint": "Optional: start this chat with a mask"
 }

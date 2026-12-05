@@ -1,4 +1,4 @@
-Open a requested chat. Returns its ID and preset. It reports via conversation_send; failure or silence leaves one notice. Respect read-only refusals.{{template "shared/mcp_language" .}}
+Open a chat; returns ID/preset. Reports via conversation_send (failure/silence notifies once). Respect read-only refusals.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -20,11 +20,15 @@ Open a requested chat. Returns its ID and preset. It reports via conversation_se
       "items": {
         "type": "string"
       },
-      "description": "Only if asked; max 10 tags, 32 chars each"
+      "description": "If asked (<=10, <=32 chars)"
     },
     "tier": {
       "type": "string",
-      "description": "Active preset or old name; unknown/incompatible refused"
+      "description": "Active preset (unknown refused)"
+    },
+    "mask": {
+      "type": "string",
+      "description": "Mask id (agent_masks)"
     },
     "pin": {
       "type": "boolean",
@@ -32,7 +36,7 @@ Open a requested chat. Returns its ID and preset. It reports via conversation_se
     },
     "quote": {
       "type": "string",
-      "description": "“latest”, a message ID or the owner’s exact words"
+      "description": "“latest”, message ID, or owner quote"
     }
   }
 }

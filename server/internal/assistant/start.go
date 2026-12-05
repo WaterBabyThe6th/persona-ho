@@ -423,6 +423,9 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	if !s.trackKnown(ctx, p.Space) {
 		return proto.Session{}, badRequest(fmt.Errorf("space %q: not a registered space", p.Space))
 	}
+	explicitLauncher := strings.TrimSpace(p.Launcher)
+	explicitModel := strings.TrimSpace(p.Model)
+	explicitEffort := strings.TrimSpace(p.Effort)
 	explicitPermission := strings.TrimSpace(p.PermissionMode)
 	if p.Origin == OriginInbox {
 		// A caller cannot elevate externally originated work. Only the AI twin's own saved override, applied after
@@ -432,6 +435,15 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		p.PermissionMode = ""
 	} else {
 		p.PermissionMode = explicitPermission
+	}
+	// 统一收口主会话与助手对话的人格面具解析：复用 resolveMaskForStart 与 applyMaskToStart，
+	// 严格保持 explicit > mask > model_config > system default，且绝不穿透 Guest 与 Inbox 安全边界。
+	mask, maskCtx, err := s.resolveAssistantStartMask(ctx, p, main)
+	if err != nil {
+		return proto.Session{}, err
+	}
+	if mask.ID != "" {
+		applyMaskToStart(mask, explicitLauncher, &p.Launcher, &p.Model, &p.Effort, &p.PermissionMode)
 	}
 	var cwd string
 	if p.Space != "" {
@@ -563,7 +575,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			delete(params, "config_dir")
 		}
 	}
-	if model, _ := params["model"].(string); p.Model != "" && model == p.Model {
+	if model, _ := params["model"].(string); explicitModel != "" && model == explicitModel {
 		// A launcher that sets its own --model, or whose agent takes none, would not run it (model_pick.go).
 		if err := s.pickedModelRefusal(ctx, machine, used, model); err != nil {
 			return proto.Session{}, refusePick(http.StatusBadRequest, err)
@@ -586,6 +598,9 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	}
 	if main && p.Space == "" && p.GuestTools == nil {
 		ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleMain())
+	}
+	if maskCtx != "" && p.GuestTools == nil && p.Origin != OriginInbox {
+		ctx = withMaskStartupContext(ctx, maskCtx)
 	}
 	err = s.call(ctx, machine, DeviceAssistantSend, params, &res)
 	if fromSetting && (nodeOutdated(err) || profileRefused(err)) {
@@ -621,12 +636,20 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	sess.Model, _ = params["model"].(string) // what it was started with ("": the launcher's default)
 	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil {
 		// An explicit route remains this conversation's choice, including a new Space conversation.
-		pick := modelPick{MachineID: machine, Launcher: used, Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort, At: time.Now().UTC()}
+		pick := modelPick{MachineID: machine, Launcher: used, Runtime: p.Runtime, Channel: p.Channel, Model: explicitModel, Effort: explicitEffort, At: time.Now().UTC()}
 		if err := s.setModelPick(ctx, sess.SessionID, &pick); err != nil {
 			s.logf("[%s] %s: keep the execution route it started on: %v", machine, short(sess.SessionID), err)
 		} else {
 			sess.ModelPick = pick.wire()
 		}
+	}
+	if sess.SessionID != "" && p.GuestTools == nil && p.Origin != OriginInbox {
+		// 启动即缓存当前轮次已下发的 <agent_mask> 快照（无面具时为空串 ""），防止首轮 working 期间绑定面具造成漂移。
+		s.rememberWorkingMaskContext(machine, sess.SessionID, maskCtx)
+	}
+	if mask.ID != "" && sess.SessionID != "" {
+		s.recordSessionMask(context.WithoutCancel(ctx), machine, sess.SessionID, mask.ID, mask.Name)
+		sess.SetMask(mask.ID, mask.Name)
 	}
 	if startup := ctx.Value(supervisionStartup{}); startup != nil && sess.SessionID != "" {
 		if role, ok := startup.(supervisionrole.Role); ok {
@@ -1295,6 +1318,7 @@ func (s *Service) startRoutes() {
 			Effort         string                    `json:"effort"`
 			ServiceTier    string                    `json:"service_tier"` // native Codex speed for the first turn, independent of effort
 			Orchestrator   *proto.OrchestratorConfig `json:"orchestrator"`
+			Mask           string                    `json:"mask"` // 可选指定新助手/主对话佩戴的人格面具 ID
 			Main           bool                      `json:"main"` // becomes the main conversation
 			// Purpose is the model purpose it runs under ("assistant" when empty; a plugin's /agent asks for its own);
 			// MachineID one of the hub's machines instead of the assistant's (docs/protocol/protocol.md "REST (App → hub)").
@@ -1359,6 +1383,10 @@ func (s *Service) startRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errors.New("a guest conversation is neither the main one nor in a space"))
 			return
 		}
+		if in.Guest != nil && strings.TrimSpace(in.Mask) != "" {
+			apierr.Write(w, http.StatusBadRequest, errors.New("guest conversations cannot use an agent mask"))
+			return
+		}
 		if err := s.checkGuest(ctx, in.Guest); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -1368,6 +1396,15 @@ func (s *Service) startRoutes() {
 			guestTools, in.ReportTasks = in.Guest.Tools, false // it hands nothing out
 		}
 		origin, ref := requestOrigin(r, in.Purpose)
+		if maskID := strings.TrimSpace(in.Mask); maskID != "" && origin != OriginInbox {
+			if _, err := s.getAgentMask(ctx, maskID); errors.Is(err, db.ErrNotFound) {
+				apierr.Write(w, http.StatusBadRequest, s.unknownAgentMaskError(ctx, maskID))
+				return
+			} else if err != nil {
+				apierr.Call(w, err)
+				return
+			}
+		}
 		// As the owner wrote it, before workspace mentions are filled in (project_review.go).
 		ownerText := in.Prompt
 		own := false // only the user's words in it, as filled in (workspace_mention.go fillWorkspaces)
@@ -1381,7 +1418,7 @@ func (s *Service) startRoutes() {
 		// The main conversation is the assistant's, on its machine.
 		ctx, note := withLauncherNote(ctx)
 		sess, err := s.Start(ctx, StartParams{Text: in.Prompt, Images: in.Images, Launcher: in.Launcher, Runtime: in.Runtime, Channel: in.Channel, Model: in.Model, PermissionMode: in.PermissionMode,
-			Effort: in.Effort, ServiceTier: in.ServiceTier, Orchestrator: in.Orchestrator, Purpose: in.Purpose, MachineID: in.MachineID, Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref,
+			Effort: in.Effort, ServiceTier: in.ServiceTier, Orchestrator: in.Orchestrator, Mask: strings.TrimSpace(in.Mask), Purpose: in.Purpose, MachineID: in.MachineID, Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref,
 			OpenedBy: requestOpener(r), GuestTools: guestTools,
 			Human:          own && in.Via == "" && (assistantwire.HumanStartOf(r.Context()) || assistantwire.ReplyInputOf(r.Context())),
 			OriginDeviceID: wireids.DeviceID(originDevice)})
@@ -1389,6 +1426,9 @@ func (s *Service) startRoutes() {
 		switch {
 		case errors.As(err, &refused):
 			apierr.Write(w, refused.status, refused.err)
+			return
+		case errors.Is(err, errUnknownAgentMask):
+			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		case err != nil:
 			apierr.Call(w, err)
@@ -1869,11 +1909,13 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 				return err
 			}
 			if record.Binding == (ModelBinding{}) {
+				mainMask, _, hasMainMask := s.resolveMainMask(ctx)
+				maskSetsModel := hasMainMask && (mainMask.Launcher != "" || mainMask.Model != "" || mainMask.Effort != "")
 				resolved, err := s.resolveModel(ctx, purposeMain)
 				if err != nil {
 					return err
 				}
-				if c.Launcher == "" || resolved.Provider != launcherProvider(c.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
+				if !maskSetsModel && (c.Launcher == "" || resolved.Provider != launcherProvider(c.Launcher) || (resolved.Model == "" && resolved.Effort == "")) {
 					return nil
 				}
 			}
@@ -1934,6 +1976,24 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			return err
 		}
 	} else {
+		// 主会话未显式选型时，先按 explicit > mask > purposeMain/assistant model_config > default 合并面具默认启动器/模型/思考强度。
+		if purpose == purposeMain {
+			if mask, _, ok := s.resolveMainMask(ctx); ok {
+				ml, _ := p["launcher"].(string)
+				mm, _ := p["model"].(string)
+				me, _ := p["effort"].(string)
+				applyMaskToStart(mask, ml, &ml, &mm, &me, nil)
+				if ml != "" {
+					p["launcher"] = ml
+				}
+				if mm != "" {
+					p["model"] = mm
+				}
+				if me != "" {
+					p["effort"] = me
+				}
+			}
+		}
 		if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purpose, p) }); err != nil {
 			return err
 		}

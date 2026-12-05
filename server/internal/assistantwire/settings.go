@@ -176,8 +176,10 @@ type StartParams struct {
 	// ServiceTier: the native speed for a new Codex conversation, acknowledged before its first turn. Independent of Effort.
 	ServiceTier  string                    `json:"service_tier,omitempty"`
 	Orchestrator *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
-	Purpose      string                    `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
-	MachineID    string                    `json:"machine_id,omitempty"` // "" is the assistant's machine
+	// Mask 可选指定本次新对话佩戴的人格面具 ID（来自 agent_masks）；主会话未显式传入时回退 Settings.MainMask。
+	Mask      string `json:"mask,omitempty"`
+	Purpose   string `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
+	MachineID string `json:"machine_id,omitempty"` // "" is the assistant's machine
 	// Space: "health" starts it in the health space (its own directory, instructions and memory, docs/assistant/health.md);
 	// "" is the assistant's own.
 	Space string `json:"space,omitempty"`

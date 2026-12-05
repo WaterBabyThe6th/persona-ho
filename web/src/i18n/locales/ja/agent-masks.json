@@ -95,5 +95,12 @@
   "picker_manage": "管理",
   "picker_hint": "説明をもとにタスクに合うマスクを選ぶか、未選択のままデフォルト設定で開始できます。",
   "wearing_mask": "適用中のマスク：{name}",
-  "clear_mask": "解除"
+  "clear_mask": "解除",
+  "main_badge": "メインチャット",
+  "main_set": "メインに設定",
+  "main_unbind": "メイン解除",
+  "main_bound_toast": "メインチャットにマスク「{name}」を設定しました。",
+  "main_unbound_toast": "メインチャットのマスク設定を解除しました。",
+  "assistant_picker_label": "会話マスク",
+  "assistant_picker_hint": "任意：この会話に適用するマスクを選択"
 }

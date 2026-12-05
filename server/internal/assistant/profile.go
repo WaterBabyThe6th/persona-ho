@@ -71,6 +71,8 @@ type Settings struct {
 	// Main is the main conversation (the Persona tab opens it): one long-running conversation, the others are side ones.
 	Main          string `json:"main,omitempty"`
 	MainMachineID string `json:"main_machine_id,omitempty"` // confirmed routing device of Main
+	// MainMask 为主会话绑定的人格面具 ID（来自 agent_masks）；为空时平滑回退原默认配置，不影响未配置或零面具实例。
+	MainMask string `json:"main_mask,omitempty"`
 	// MainRotatedFrom links the automatically archived predecessor of the current (or next) main chat.
 	MainRotatedFrom *SessionRef `json:"main_rotated_from,omitempty"`
 	// Former are the main conversations replaced since (newest first, POST /api/v1/assistant/main/new): their machine
@@ -963,8 +965,12 @@ func (s *Service) launcherNow(ctx context.Context) string {
 }
 
 // mainLauncherNow resolves the main-only binding without changing new-chat defaults.
+// 若主会话绑定了带 launcher 的有效人格面具，则优先使用面具启动器（与启动优先级保持一致）。
 // An unreadable main override must not become permission to probe another launcher.
 func (s *Service) mainLauncherNow(ctx context.Context) string {
+	if mask, _, ok := s.resolveMainMask(ctx); ok && mask.Launcher != "" {
+		return mask.Launcher
+	}
 	binding, err := s.resolveModel(ctx, purposeMain)
 	if err != nil {
 		return ""
@@ -1113,6 +1119,12 @@ type assistantView struct {
 	EffectiveWorkspaceRules workspacenaming.Rules  `json:"effective_workspace_rules"`
 	SystemDefaults          *workspacenaming.Rules `json:"system_defaults,omitempty"`
 	Settings
+	// MainMask 与展示元数据：空字符串表示未绑定；当所绑面具被删或不可用时 MainMaskMissing 为 true 并平滑降级。
+	MainMask                   string             `json:"main_mask"`
+	MainMaskName               string             `json:"main_mask_name,omitempty"`
+	MainMaskIcon               string             `json:"main_mask_icon,omitempty"`
+	MainMaskColor              string             `json:"main_mask_color,omitempty"`
+	MainMaskMissing            bool               `json:"main_mask_missing,omitempty"`
 	Manager                    string             `json:"manager"`
 	PermissionDefaults         permissionDefaults `json:"permission_defaults"`
 	Cwd                        string             `json:"cwd"`
@@ -1257,7 +1269,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 	effectiveRules, _ := workspacenaming.Effective(v.WorkspaceRules, workspacenaming.Rules{})
 	_, machineHandoffs := s.store().(machineHandoffStore)
 	rotation := idleAutoRotateOf(v)
-	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
+	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, MainMask: strings.TrimSpace(v.MainMask), Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
 		TodoReadMetadata:    todoReadMetadataOf(v),
 		ApprovalMirrorMain:  quietOn(v.ApprovalMirrorMain),
 		ApprovalMirrorTools: approvalMirrorToolNames(v),
@@ -1320,6 +1332,15 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		AutoSupervisionMode:          supervisionModeOf(v),
 		SupervisionTriage:            v.supervisionTriageOn(),
 		NextSuggestions:              v.NextSuggestions != nil && *v.NextSuggestions}
+	if out.MainMask != "" {
+		if mask, err := s.getAgentMask(ctx, out.MainMask); err == nil {
+			out.MainMaskName = mask.Name
+			out.MainMaskIcon = mask.Icon
+			out.MainMaskColor = mask.Color
+		} else {
+			out.MainMaskMissing = true
+		}
+	}
 	if d, ok := s.device(ctx, v.MachineID); ok {
 		out.Cwd = s.spaceCwd(ctx, d, sp)
 		list := s.viewMachineConversations(ctx, d)
@@ -1357,6 +1378,10 @@ func (s *Service) viewMachineConversations(ctx context.Context, d Device) []prot
 		return nil
 	}
 	list, _ := s.sessions(ctx, d.ID)
+	if len(list) > 0 {
+		s.ensureSessionMasksLoaded(ctx)
+		s.decorateSessionMasks(s.canonical(d.ID), list)
+	}
 	return list
 }
 
@@ -1518,8 +1543,15 @@ func (s *Service) warm(launcher string) {
 	if proto.IsExternalLauncher(launcher) || picked && proto.IsExternalLauncher(pick.Launcher) {
 		return // no real session exists for a prewarm's external scope
 	}
+	mainMask, mainMaskCtx, hasMainMask := s.resolveMainMask(ctx)
+	var warmModel, warmEffort string
 	if launcher == "" && !picked {
-		launcher = s.mainLauncherNow(ctx)
+		if hasMainMask {
+			applyMaskToStart(mainMask, "", &launcher, &warmModel, &warmEffort, nil)
+		}
+		if launcher == "" {
+			launcher = s.mainLauncherNow(ctx)
+		}
 	}
 	if _, ok := s.device(ctx, machine); !ok {
 		return
@@ -1529,6 +1561,12 @@ func (s *Service) warm(launcher string) {
 		return
 	}
 	params := map[string]any{"cwd": cwd, "launcher": launcher, "is_main": true}
+	if warmModel != "" {
+		params["model"] = warmModel
+	}
+	if warmEffort != "" {
+		params["effort"] = warmEffort
+	}
 	if picked {
 		err = s.applyPickFor(ctx, purposeMain, params, pick)
 	} else {
@@ -1542,6 +1580,9 @@ func (s *Service) warm(launcher string) {
 	// started in the main chat's, on a carried pick too (startMain, startOn).
 	profiled := s.withNewConversationProfile(ctx, machine, params)
 	ctx = context.WithValue(ctx, supervisionStartup{}, supervisionrole.RoleMain())
+	if hasMainMask && mainMaskCtx != "" {
+		ctx = withMaskStartupContext(ctx, mainMaskCtx)
+	}
 	err = s.call(ctx, machine, DeviceAssistantWarm, params, nil)
 	if profiled && (nodeOutdated(err) || profileRefused(err)) { // as startOn: an old node, or another agent than Claude Code
 		delete(params, "config_dir")

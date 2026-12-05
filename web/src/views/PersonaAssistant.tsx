@@ -39,6 +39,8 @@ import type { AssistantInfo, Session } from "../lib/types";
 
 /** Every computer's tokens a day under the things to ask (#9506): a lazy chunk, not on the first screen. */
 const TokenCalendar = lazy(() => import("./assistant/TokenCalendar"));
+/** 新建助手对话按需选择人格面具：懒加载 chunk，不影响主对话首屏 FIRST_SCREEN_BUDGET。 */
+const AssistantMaskPicker = lazy(() => import("./assistant/AssistantMaskPicker"));
 
 /** The example questions of a hub without readiness (its `suggestions` replace them, docs/assistant/onboarding.md 4.7). */
 const SUGGESTIONS = [t("personaassistant.suggestion_meetings"), t("personaassistant.suggestion_agents"), t("personaassistant.suggestion_lark"), t("personaassistant.suggestion_projects")];
@@ -263,6 +265,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   }), [manager, selectedLauncher, assistant?.launcher]);
   const persona = usePersona();
   const [seed, setSeed] = useState(0);
+  const [selectedMask, setSelectedMask] = useState("");
 
   const gate = useReadinessGate();
   const [failure, setFailure] = useState<CodedFailure | null>(null);
@@ -331,7 +334,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
     const machine_id = targetMachine && targetMachine !== assistant?.machine_id ? targetMachine : undefined;
     // written for the manager shown now: its retries go there even if the switcher moves meanwhile
     const chosen = chosenManager() ?? undefined;
-    const body = { ...route, prompt: out.text, images: out.images.length ? out.images : undefined, launcher, model: launcher || route ? pickedModel(NEW_CONVERSATION) : undefined, effort: pickedEffort(NEW_CONVERSATION), service_tier: startServiceTier && !chosen ? pickedServiceTier() : undefined, ...(machine_id ? { machine_id } : {}), main: main || undefined };
+    const body = { ...route, prompt: out.text, images: out.images.length ? out.images : undefined, launcher, model: launcher || route ? pickedModel(NEW_CONVERSATION) : undefined, effort: pickedEffort(NEW_CONVERSATION), service_tier: startServiceTier && !chosen ? pickedServiceTier() : undefined, ...(!main && selectedMask ? { mask: selectedMask } : {}), ...(machine_id ? { machine_id } : {}), main: main || undefined };
     const headers = ownerHeaders(chosen);
     const from = shownManager();
     // one op id for this message, its quiet retries included (#1382); sent again after a refusal, it gets a new one
@@ -348,6 +351,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
         pickEffort(NEW_CONVERSATION, undefined);
         pickServiceTier(undefined);
         pickStartMachine(undefined);
+        setSelectedMask("");
         void refreshAssistant().catch(() => {});
         navigate(conversationPage(r.session.session_id, r.session.machine_id, from, undefined, Boolean(r.session.machine_id && r.session.machine_id !== assistant?.machine_id)));
         return true;
@@ -457,6 +461,12 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
               {/* no computers named: the calendar under the questions took their place (#9506) */}
               {offline ? offline.body : setup ? t("personaassistant.empty_body_setup") : t("personaassistant.empty_body")}
             </p>
+            {main && assistant?.main_mask && !assistant.main_mask_missing && (
+              <span data-testid="main-starter-mask-badge" className="mt-2 inline-flex items-center gap-1 rounded-full bg-accent-tint px-2.5 py-0.5 text-[11.5px] font-medium text-accent-ink">
+                <Icon name="spark" size={11} />
+                <span>{assistant.main_mask_name || assistant.main_mask}</span>
+              </span>
+            )}
           </div>
           )}
           {/* files go to the assistant's machine, as in its conversations (iOS StarterComposer) */}
@@ -469,6 +479,11 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           {gate.dialog}
           {/* the box: in the page's middle, or docked at the bottom as the conversation's (ChatView's dock) while the start is on its way */}
           <div ref={box} className={docked ? "mx-auto flex w-full max-w-[880px] flex-col justify-end gap-2 px-4 pb-4 sm:px-7 [@media(max-height:500px)]:pb-2" : undefined}>
+            {!main && !docked && !sending && !offline && (
+              <Suspense fallback={null}>
+                <AssistantMaskPicker manager={chosenManager() ?? undefined} value={selectedMask} disabled={Boolean(sending)} onChange={setSelectedMask} />
+              </Suspense>
+            )}
             <Composer key={seed} blocked={offline ? undefined : gate.blocked} disabled={Boolean(offline) || Boolean(sending)} draftKey="persona-new" placeholder={offline ? offline.composer : t("personaassistant.ask_placeholder", { name: persona.name })} machineId={mid || undefined} mention={mention} onSend={start} autoFocus commands={commands} trailing={assistant && !sending ? <AssistantModelPill mainStart={main} /> : undefined} />
           </div>
           {!docked && (

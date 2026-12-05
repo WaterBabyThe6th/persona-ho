@@ -134,6 +134,7 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 	}
 
 	mainSession, mainMachine := s.agentTreeMainConversation(ctx)
+	mainMaskID := strings.TrimSpace(s.settings(ctx).MainMask)
 	convTitles, _ := s.conversationTitles()
 
 	sessions := s.collectAgentTreeSessions(ctx)
@@ -159,7 +160,7 @@ func (s *Service) buildAgentTree(ctx context.Context, includeDone bool, now time
 		}
 		td := sessionTodos[key]
 		lin := lineages[key]
-		entry := s.buildSessionTreeEntry(id, machine, sess, td, lin, masksByID, convTitles, mainSession, mainMachine)
+		entry := s.buildSessionTreeEntry(id, machine, sess, td, lin, masksByID, convTitles, mainSession, mainMachine, mainMaskID)
 		entries[id] = entry
 		if entry.node.Kind == assistantwire.AgentTreeKindConversation {
 			if existing, ok := convBySession[sid]; !ok || entry.isMain || id < existing {
@@ -544,6 +545,7 @@ func (s *Service) buildSessionTreeEntry(
 	convTitles map[string]shownTitle,
 	mainSession string,
 	mainMachine string,
+	mainMaskID string,
 ) *agentTreeEntry {
 	kind := assistantwire.AgentTreeKindAgent
 	if sess.Assistant {
@@ -574,6 +576,16 @@ func (s *Service) buildSessionTreeEntry(
 		}
 		if maskName == "" && td.agentMaskName != "" {
 			maskName = td.agentMaskName
+		}
+	}
+	if isMain {
+		// 主会话以 Settings.MainMask 为权威事实源（与 effectiveSessionMask 对齐），避免解绑/切换后残留旧记录。
+		if mainMaskID == "" {
+			maskID, maskName = "", ""
+		} else if m, ok := masksByID[mainMaskID]; ok {
+			maskID, maskName = m.ID, m.Name
+		} else {
+			maskID, maskName = "", ""
 		}
 	}
 	var maskIcon, maskColor string

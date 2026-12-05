@@ -95,5 +95,12 @@
   "picker_manage": "管理",
   "picker_hint": "可根据各面具描述选择合适角色，或留空使用默认配置。",
   "wearing_mask": "已佩戴面具：{name}",
-  "clear_mask": "取消佩戴"
+  "clear_mask": "取消佩戴",
+  "main_badge": "主对话",
+  "main_set": "设为主对话",
+  "main_unbind": "取消主对话",
+  "main_bound_toast": "主对话已绑定面具“{name}”。",
+  "main_unbound_toast": "已取消主对话的面具绑定。",
+  "assistant_picker_label": "新对话人格面具",
+  "assistant_picker_hint": "可选：为本次助手对话指定人格面具"
 }

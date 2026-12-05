@@ -264,5 +264,14 @@
   "task_workspace_moved_label": "工作区命名、方向笔记与仓库",
   "task_workspace_moved_hint": "已统一在「设置 › 任务工作台」中管理。",
   "task_workspace_enable_label": "在任务工作台中统一管理",
-  "task_workspace_enable_hint": "在实验室中开启任务工作台后，可在专属设置页集中管理工作区命名、方向、仓库与通知偏好。"
+  "task_workspace_enable_hint": "在实验室中开启任务工作台后，可在专属设置页集中管理工作区命名、方向、仓库与通知偏好。",
+  "main_mask_title": "主对话人格面具",
+  "main_mask_label": "绑定人格面具",
+  "main_mask_hint": "让主对话与普通 Agent 共享同一套人格面具，统一套用系统指令、托管技能与默认模型/启动器；显式模型选择优先，不影响收件箱 AI 与访客对话。",
+  "main_mask_footer": "切换或解绑后将在下一次空闲轮次与新主对话自动生效；未绑定或无面具时平滑回退默认配置。",
+  "main_mask_none": "默认（不佩戴面具）",
+  "main_mask_missing": "{id}（面具已删除，已回退默认）",
+  "main_mask_manage": "管理面具",
+  "main_mask_empty_hint": "当前尚未配置人格面具，可前往「设置 › Agents › 人格面具」创建。",
+  "main_mask_unconfirmed": "助手未能确认主对话人格面具设置，请重新加载后再试。"
 }

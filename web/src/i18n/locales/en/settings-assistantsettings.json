@@ -267,5 +267,14 @@
   "task_workspace_moved_label": "Workspace naming, directions & repositories",
   "task_workspace_moved_hint": "Managed in Settings › Task Workspace.",
   "task_workspace_enable_label": "Manage in Task Workspace",
-  "task_workspace_enable_hint": "Turn on Task Workspace in Labs to manage naming, directions, repositories, and attention preferences together."
+  "task_workspace_enable_hint": "Turn on Task Workspace in Labs to manage naming, directions, repositories, and attention preferences together.",
+  "main_mask_title": "Main chat mask",
+  "main_mask_label": "Bound Agent Mask",
+  "main_mask_hint": "Unify the main chat with ordinary Agents using one mask for system instructions, managed skills, and default launcher/model. Explicit model picks still win; Inbox AI and guest chats stay isolated.",
+  "main_mask_footer": "Changes apply on the next idle turn and new main chats. Unset or zero masks fall back smoothly to defaults.",
+  "main_mask_none": "Default (no mask)",
+  "main_mask_missing": "{id} (deleted; using defaults)",
+  "main_mask_manage": "Manage masks",
+  "main_mask_empty_hint": "No Agent Masks yet. Create one in Settings › Agents › Agent Masks.",
+  "main_mask_unconfirmed": "The assistant did not confirm the main chat mask setting. Reload and try again."
 }

@@ -17,7 +17,9 @@ import {
   type AgentMask,
   type AgentSkill,
 } from "../../lib/agent-masks";
-import { errorText, isAbort } from "../../lib/api";
+import { api, errorText, isAbort } from "../../lib/api";
+import { MANAGER_HEADER } from "../../lib/manager-choice";
+import { refreshAssistant } from "../../lib/store";
 import { Button, cx, Dialog, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Group, Pill, RowConfirm, RowFailed, settingsFieldClass, settingsInputClass, Switch } from "./SettingsParts";
@@ -97,6 +99,9 @@ export function AgentMasksSettings() {
   const [editingSkill, setEditingSkill] = useState<EditingSkill | null>(null);
   const [deletingMask, setDeletingMask] = useState<string | null>(null);
   const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
+  const [mainMaskId, setMainMaskId] = useState<string>("");
+  const [mainManager, setMainManager] = useState<string>("assistant");
+  const [supportsMainMask, setSupportsMainMask] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const masksCtrl = useRef<AbortController | null>(null);
@@ -134,16 +139,31 @@ export function AgentMasksSettings() {
     }
   }, []);
 
+  const loadMainMask = useCallback(async () => {
+    try {
+      const res = await api<{ main_mask?: string; manager?: string }>("/assistant");
+      if (!mountedRef.current) return;
+      if (typeof res?.main_mask === "string") {
+        setSupportsMainMask(true);
+        setMainMaskId(res.main_mask);
+        if (res.manager) setMainManager(res.manager);
+      }
+    } catch {
+      // 容错：旧版 Hub 或助手接口不可用时不影响面具管理
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     void loadMasks();
     void loadSkills();
+    void loadMainMask();
     return () => {
       mountedRef.current = false;
       masksCtrl.current?.abort();
       skillsCtrl.current?.abort();
     };
-  }, [loadMasks, loadSkills]);
+  }, [loadMasks, loadSkills, loadMainMask]);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     if (busyKey) return;
@@ -240,6 +260,11 @@ export function AgentMasksSettings() {
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <span className="truncate text-meta font-medium text-ink">{mask.name}</span>
                     <span className="truncate font-mono text-submeta text-ink-3">{mask.id}</span>
+                    {supportsMainMask && mainMaskId === mask.id && (
+                      <span data-testid={`agent-mask-main-badge-${mask.id}`}>
+                        <Pill tone="accent">{t("agent-masks.main_badge")}</Pill>
+                      </span>
+                    )}
                   </div>
                   {mask.description && (
                     <p className="mt-0.5 line-clamp-2 text-submeta leading-snug text-ink-3">{mask.description}</p>
@@ -272,12 +297,46 @@ export function AgentMasksSettings() {
                       void runAction(`delete-mask:${mask.id}`, async () => {
                         await deleteAgentMask(mask.id);
                         setMasks((prev) => (prev ?? []).filter((m) => m.id !== mask.id));
+                        if (mainMaskId === mask.id) {
+                          setMainMaskId("");
+                          void refreshAssistant().catch(() => {});
+                        }
                         setDeletingMask(null);
                         toast(t("agent-masks.mask_deleted", { name: mask.name }), "info");
                       })
                     }
                     trigger={
                       <>
+                        {supportsMainMask && (
+                          <Button
+                            tone="quiet"
+                            size="sm"
+                            disabled={Boolean(busyKey)}
+                            onClick={() =>
+                              void runAction(`main-mask:${mask.id}`, async () => {
+                                const next = mainMaskId === mask.id ? "" : mask.id;
+                                const res = await api<{ main_mask?: string }>("/assistant", {
+                                  method: "PUT",
+                                  headers: { [MANAGER_HEADER]: mainManager },
+                                  json: { main_mask: next },
+                                });
+                                const confirmed = typeof res?.main_mask === "string" ? res.main_mask : next;
+                                setMainMaskId(confirmed);
+                                void refreshAssistant().catch(() => {});
+                                toast(
+                                  confirmed
+                                    ? t("agent-masks.main_bound_toast", { name: mask.name })
+                                    : t("agent-masks.main_unbound_toast"),
+                                  "info",
+                                );
+                              })
+                            }
+                            testId={`agent-mask-main-toggle-${mask.id}`}
+                          >
+                            {t(mainMaskId === mask.id ? "agent-masks.main_unbind" : "agent-masks.main_set")}
+                            <span className="sr-only"> {mask.name}</span>
+                          </Button>
+                        )}
                         <Button
                           tone="quiet"
                           size="sm"

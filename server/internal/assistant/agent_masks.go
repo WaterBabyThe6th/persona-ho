@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -44,6 +46,7 @@ type agentMaskStore interface {
 
 	UpsertSessionMask(ctx context.Context, m db.SessionMask) error
 	GetSessionMask(ctx context.Context, machineID, sessionID string) (db.SessionMask, error)
+	DeleteSessionMask(ctx context.Context, machineID, sessionID string) error
 	ListSessionMasks(ctx context.Context) ([]db.SessionMask, error)
 }
 
@@ -62,6 +65,9 @@ type agentMaskBook struct {
 	masks              map[string]db.AgentMask
 	sessionMasks       map[[2]string]db.SessionMask
 	sessionMasksLoaded bool
+	// workingMaskCtx 记录各助手会话在工作轮次中已下发的 <agent_mask> 块，
+	// 防止切换主会话面具时中途改变策略触发 409，待会话空闲后在下一轮平滑切换。
+	workingMaskCtx map[[2]string]string
 }
 
 func validationError(format string, args ...any) error {
@@ -453,19 +459,30 @@ func (s *Service) updateAgentMask(ctx context.Context, id string, in db.AgentMas
 		return db.AgentMask{}, err
 	}
 	clean.UpdatedAt = time.Now().UTC()
+	var updated db.AgentMask
 	if st := s.agentMaskDB(); st != nil {
-		return st.UpdateAgentMask(ctx, clean)
+		updated, err = st.UpdateAgentMask(ctx, clean)
+		if err != nil {
+			return db.AgentMask{}, err
+		}
+	} else {
+		b := &s.masks
+		b.mu.Lock()
+		prev, ok := b.masks[clean.ID]
+		if !ok {
+			b.mu.Unlock()
+			return db.AgentMask{}, db.ErrNotFound
+		}
+		clean.CreatedAt = prev.CreatedAt
+		b.masks[clean.ID] = cloneAgentMask(clean)
+		b.mu.Unlock()
+		updated = cloneAgentMask(clean)
 	}
-	b := &s.masks
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	prev, ok := b.masks[clean.ID]
-	if !ok {
-		return db.AgentMask{}, db.ErrNotFound
+	// 若更新的正是主会话绑定的面具，同步刷新活跃主会话的 session_masks 名称展示。
+	if cfg := s.settings(ctx); cfg.MainMask == updated.ID && cfg.Main != "" {
+		s.recordSessionMask(context.WithoutCancel(ctx), cfg.mainRouteMachine(), cfg.Main, updated.ID, updated.Name)
 	}
-	clean.CreatedAt = prev.CreatedAt
-	b.masks[clean.ID] = cloneAgentMask(clean)
-	return cloneAgentMask(clean), nil
+	return updated, nil
 }
 
 func (s *Service) deleteAgentMask(ctx context.Context, id string) error {
@@ -474,15 +491,44 @@ func (s *Service) deleteAgentMask(ctx context.Context, id string) error {
 		return db.ErrNotFound
 	}
 	if st := s.agentMaskDB(); st != nil {
-		return st.DeleteAgentMask(ctx, id)
+		if err := st.DeleteAgentMask(ctx, id); err != nil {
+			return err
+		}
+	} else {
+		b := &s.masks
+		b.mu.Lock()
+		if _, ok := b.masks[id]; !ok {
+			b.mu.Unlock()
+			return db.ErrNotFound
+		}
+		delete(b.masks, id)
+		b.mu.Unlock()
 	}
-	b := &s.masks
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if _, ok := b.masks[id]; !ok {
-		return db.ErrNotFound
+	// 若删除的面具正绑定为主会话面具，自动解绑并清理主会话 session_masks，确保平滑降级。
+	var clearedMain bool
+	var mainMachine, mainSession string
+	if _, err := s.updateSettings(ctx, func(v *Settings) error {
+		if strings.TrimSpace(v.MainMask) != id {
+			return nil
+		}
+		v.MainMask = ""
+		clearedMain = true
+		mainMachine, mainSession = v.mainRouteMachine(), v.Main
+		return nil
+	}); err != nil {
+		s.logf("agent masks: clear main_mask after deleting %q: %v", id, err)
 	}
-	delete(b.masks, id)
+	if clearedMain {
+		if mainSession != "" && mainMachine != "" {
+			if curID, _ := s.sessionMask(s.canonical(mainMachine), mainSession); curID == id {
+				s.clearSessionMask(context.WithoutCancel(ctx), mainMachine, mainSession)
+			}
+		}
+		s.settingsChanged(ctx)
+		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
+			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
+		})
+	}
 	return nil
 }
 
@@ -556,6 +602,191 @@ func (s *Service) recordSessionMask(ctx context.Context, machineID, sessionID, m
 	}
 }
 
+// clearSessionMask 移除指定会话的 session_masks 记录与热路径缓存，用于主会话解绑或所绑面具被删除时同步状态。
+func (s *Service) clearSessionMask(ctx context.Context, machineID, sessionID string) {
+	machineID = s.canonical(strings.TrimSpace(machineID))
+	sessionID = strings.TrimSpace(sessionID)
+	if machineID == "" || sessionID == "" {
+		return
+	}
+	key := [2]string{machineID, sessionID}
+	b := &s.masks
+	b.mu.Lock()
+	delete(b.sessionMasks, key)
+	b.mu.Unlock()
+	if st := s.agentMaskDB(); st != nil {
+		if err := st.DeleteSessionMask(ctx, machineID, sessionID); err != nil {
+			s.logf("agent masks: delete session_masks %s/%s: %v", machineID, short(sessionID), err)
+		}
+	}
+	if s.fleetOn() {
+		go s.publishSessions(machineID)
+	}
+}
+
+// syncMainSessionMask 在绑定、切换或解绑主会话面具时同步当前活跃主会话的 session_masks 记录。
+func (s *Service) syncMainSessionMask(ctx context.Context, cfg Settings, mask db.AgentMask) {
+	if cfg.Main == "" {
+		return
+	}
+	machine := cfg.mainRouteMachine()
+	if machine == "" {
+		return
+	}
+	if mask.ID == "" {
+		s.clearSessionMask(ctx, machine, cfg.Main)
+		return
+	}
+	s.recordSessionMask(ctx, machine, cfg.Main, mask.ID, mask.Name)
+}
+
+// resolveMainMask 解析当前 Settings.MainMask 对应的面具与渲染后的 <agent_mask> 上下文。
+// 未配置、零面具实例或面具已被删除时均平滑降级返回零值，绝不阻塞主会话启动与对话。
+func (s *Service) resolveMainMask(ctx context.Context) (db.AgentMask, string, bool) {
+	maskID := strings.TrimSpace(s.settings(ctx).MainMask)
+	if maskID == "" {
+		return db.AgentMask{}, "", false
+	}
+	mask, rendered, err := s.resolveMaskForStart(ctx, maskID)
+	if err != nil {
+		s.logf("agent masks: main_mask %q unavailable, falling back to default: %v", maskID, err)
+		return db.AgentMask{}, "", false
+	}
+	return mask, rendered, mask.ID != ""
+}
+
+// resolveAssistantStartMask 统一解析助手/主会话启动时生效的人格面具：
+// 1. 严守安全边界：Guest 会话禁止佩戴面具（显式传参直接拒绝）；Inbox AI twin 绝不继承或覆盖面具。
+// 2. 显式传入 p.Mask 优先且严格校验（未知面具返回自愈错误）。
+// 3. 主会话（main && Space=="" && !TaskExecution）未显式传 mask 时自动采用 Settings.MainMask（缺失时平滑降级）。
+func (s *Service) resolveAssistantStartMask(ctx context.Context, p StartParams, main bool) (db.AgentMask, string, error) {
+	explicitMask := strings.TrimSpace(p.Mask)
+	if p.GuestTools != nil {
+		if explicitMask != "" {
+			return db.AgentMask{}, "", refusePick(http.StatusBadRequest, errors.New("guest conversations cannot use an agent mask"))
+		}
+		return db.AgentMask{}, "", nil
+	}
+	if p.Origin == OriginInbox {
+		// Inbox AI twin 严禁佩戴主会话面具或通过面具提权，始终沿用收件箱安全策略。
+		return db.AgentMask{}, "", nil
+	}
+	if explicitMask != "" {
+		mask, rendered, err := s.resolveMaskForStart(ctx, explicitMask)
+		if err != nil {
+			if errors.Is(err, errUnknownAgentMask) {
+				return db.AgentMask{}, "", refusePick(http.StatusBadRequest, err)
+			}
+			return db.AgentMask{}, "", err
+		}
+		return mask, rendered, nil
+	}
+	if main && p.Space == "" && !p.TaskExecution {
+		mask, rendered, ok := s.resolveMainMask(ctx)
+		if ok {
+			return mask, rendered, nil
+		}
+	}
+	return db.AgentMask{}, "", nil
+}
+
+// effectiveSessionMask 统一解析任意会话（主会话、助手对话或普通 Agent）当前生效的人格面具，
+// 为会话可观测性与后续基于 mask.Plugins 的发布/工具权限隔离提供同构事实源。
+// Guest 与 Inbox 会话始终返回 false，确保安全边界不被绕过。
+func (s *Service) effectiveSessionMask(ctx context.Context, machineID, sessionID string) (db.AgentMask, bool) {
+	machineID = s.canonical(strings.TrimSpace(machineID))
+	sessionID = strings.TrimSpace(sessionID)
+	if machineID == "" || sessionID == "" {
+		return db.AgentMask{}, false
+	}
+	if _, guest, err := s.guestOf(ctx, machineID, sessionID); err != nil || guest {
+		return db.AgentMask{}, false
+	}
+	if origin, ok := s.managerOriginDecision(ctx, machineID, sessionID, "", false); ok && origin == OriginInbox {
+		return db.AgentMask{}, false
+	}
+	s.ensureSessionMasksLoaded(ctx)
+	cfg := s.settings(ctx)
+	isMain := cfg.Main != "" && cfg.Main == sessionID && s.sameMachine(machineID, cfg.mainRouteMachine())
+	var maskID string
+	if isMain {
+		// 主会话始终以 Settings.MainMask 为权威配置（解绑即失效，切换即生效）。
+		maskID = strings.TrimSpace(cfg.MainMask)
+	} else {
+		maskID, _ = s.sessionMask(machineID, sessionID)
+	}
+	if maskID == "" {
+		return db.AgentMask{}, false
+	}
+	mask, err := s.getAgentMask(ctx, maskID)
+	if err != nil {
+		return db.AgentMask{}, false
+	}
+	return mask, true
+}
+
+// assistantSessionMaskContext 为已存在的助手会话解析并缓存当前应下发的 <agent_mask> 上下文块：
+// - 会话处于空闲态时按最新面具定义刷新并缓存；
+// - 会话正在执行轮次时沿用已下发快照，防止中途切换面具导致节点 409 拒绝消息。
+func (s *Service) assistantSessionMaskContext(ctx context.Context, machineID, sessionID string, isMain, idle bool) string {
+	machineID = s.canonical(strings.TrimSpace(machineID))
+	sessionID = strings.TrimSpace(sessionID)
+	if machineID == "" || sessionID == "" {
+		return ""
+	}
+	key := [2]string{machineID, sessionID}
+	if !idle {
+		b := &s.masks
+		b.mu.RLock()
+		held, ok := b.workingMaskCtx[key]
+		b.mu.RUnlock()
+		if ok {
+			return held
+		}
+	}
+	s.ensureSessionMasksLoaded(ctx)
+	var maskID string
+	if isMain {
+		maskID = strings.TrimSpace(s.settings(ctx).MainMask)
+	} else {
+		maskID, _ = s.sessionMask(machineID, sessionID)
+	}
+	var rendered string
+	if maskID != "" {
+		if _, block, err := s.resolveMaskForStart(ctx, maskID); err == nil {
+			rendered = strings.TrimSpace(block)
+		}
+	}
+	// 无论是否绑定面具都显式写入快照（含空字符串 ""），确保「无面具 → working 期间绑定面具」
+	// 与「有面具 → working 期间切换/解绑」双向均保持当轮快照不漂移，待空闲后再切换。
+	b := &s.masks
+	b.mu.Lock()
+	if b.workingMaskCtx == nil {
+		b.workingMaskCtx = map[[2]string]string{}
+	}
+	b.workingMaskCtx[key] = rendered
+	b.mu.Unlock()
+	return rendered
+}
+
+// rememberWorkingMaskContext 在新会话启动后记录其初始下发的 <agent_mask> 块（含空快照 ""），供工作态保底复用。
+func (s *Service) rememberWorkingMaskContext(machineID, sessionID, block string) {
+	machineID = s.canonical(strings.TrimSpace(machineID))
+	sessionID = strings.TrimSpace(sessionID)
+	block = strings.TrimSpace(block)
+	if machineID == "" || sessionID == "" {
+		return
+	}
+	key := [2]string{machineID, sessionID}
+	b := &s.masks
+	b.mu.Lock()
+	if b.workingMaskCtx == nil {
+		b.workingMaskCtx = map[[2]string]string{}
+	}
+	b.workingMaskCtx[key] = block
+	b.mu.Unlock()
+}
+
 // sessionMask returns the cached mask identity for machineID/sessionID without touching the database.
 func (s *Service) sessionMask(machineID, sessionID string) (maskID, maskName string) {
 	if machineID == "" || sessionID == "" {
@@ -618,13 +849,16 @@ func formatAvailableMasksHint(masks []db.AgentMask) string {
 	return b.String()
 }
 
+// errUnknownAgentMask 标识调用方显式指定了不存在的人格面具，用于 HTTP 入口映射为 400 Bad Request。
+var errUnknownAgentMask = errors.New("unknown agent mask")
+
 // unknownAgentMaskError 生成未知面具的自愈错误提示，附上当前可用面具的 id、name 与 description。
 func (s *Service) unknownAgentMaskError(ctx context.Context, maskID string) error {
 	masks, err := s.listAgentMasks(ctx)
 	if err != nil || len(masks) == 0 {
-		return fmt.Errorf("unknown agent mask %q (no agent masks are configured in this instance; omit mask to use the default configuration)", maskID)
+		return fmt.Errorf("%w %q (no agent masks are configured in this instance; omit mask to use the default configuration)", errUnknownAgentMask, maskID)
 	}
-	return fmt.Errorf("unknown agent mask %q. Pick one of the configured masks based on its description (call agent_masks for full details):%s", maskID, formatAvailableMasksHint(masks))
+	return fmt.Errorf("%w %q. Pick one of the configured masks based on its description (call agent_masks for full details):%s", errUnknownAgentMask, maskID, formatAvailableMasksHint(masks))
 }
 
 // resolveRequiredMaskForDispatch 用于模型派发/启动 Agent 入口（task_plan、agent_start、task_spawn）：

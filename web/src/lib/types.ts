@@ -1343,6 +1343,12 @@ export interface AssistantInfo extends TodoReadMetadata {
   launcher?: string;
   cwd?: string;
   main?: string;
+  /** 主对话绑定的人格面具 ID（空字符串表示未绑定；旧版 Hub 省略该字段）。 */
+  main_mask?: string;
+  main_mask_name?: string;
+  main_mask_icon?: string;
+  main_mask_color?: string;
+  main_mask_missing?: boolean;
   /** The previous main chat, when automatically archived by this manager. */
   main_rotated_from?: { machine_id: string; session_id: string };
   timezone?: string;

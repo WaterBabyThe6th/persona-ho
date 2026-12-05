@@ -2858,7 +2858,7 @@
   },
   {
     "name": "conversation_new",
-    "description": "Open a requested chat. Returns its ID and preset. It reports via conversation_send; failure or silence leaves one notice. Respect read-only refusals.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Open a chat; returns ID/preset. Reports via conversation_send (failure/silence notifies once). Respect read-only refusals.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2878,11 +2878,15 @@
           "items": {
             "type": "string"
           },
-          "description": "Only if asked; max 10 tags, 32 chars each"
+          "description": "If asked (\u003c=10, \u003c=32 chars)"
         },
         "tier": {
           "type": "string",
-          "description": "Active preset or old name; unknown/incompatible refused"
+          "description": "Active preset (unknown refused)"
+        },
+        "mask": {
+          "type": "string",
+          "description": "Mask id (agent_masks)"
         },
         "pin": {
           "type": "boolean",
@@ -2890,7 +2894,7 @@
         },
         "quote": {
           "type": "string",
-          "description": "“latest”, a message ID or the owner’s exact words"
+          "description": "“latest”, message ID, or owner quote"
         }
       }
     },
