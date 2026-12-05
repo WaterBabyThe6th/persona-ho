@@ -1723,6 +1723,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                       key={m.id}
                       type="button"
                       data-mask-chip={m.id}
+                      title={m.description || undefined}
                       aria-pressed={active}
                       onClick={() => applyMask(m)}
                       className={cx(
@@ -1739,6 +1740,11 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   );
                 })}
               </div>
+              {!selectedMask && (
+                <p data-testid="new-agent-mask-hint" className="mt-1.5 text-submeta text-ink-3">
+                  {t("agent-masks.picker_hint")}
+                </p>
+              )}
               {selectedMask && (
                 <div
                   data-testid="new-agent-active-mask"

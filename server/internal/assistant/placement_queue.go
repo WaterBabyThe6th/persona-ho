@@ -1506,7 +1506,6 @@ func (s *Service) placementRoutes() {
 				PlanID:               assistantwire.PlanID(item.planID),
 				TodoID:               wireids.TodoID(item.pt.TodoID),
 				Version:              ver,
-				Role:                 assistantwire.PlacementTaskRole(item.pt.Role),
 				Readonly:             item.pt.Readonly,
 				Launcher:             item.pt.Launcher,
 				Tier:                 item.pt.Tier,

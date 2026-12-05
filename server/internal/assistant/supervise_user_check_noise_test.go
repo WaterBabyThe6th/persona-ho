@@ -19,18 +19,17 @@ import (
 // clocks reads it. The exemptions are therefore role-independent; the role=leader cases below mark the linked plan task
 // accordingly and pin that the state exemption covers a leader task exactly like an ordinary one.
 
-var userCheckRoleCases = []string{"ordinary", "worker", roleLeader}
+var userCheckRoleCases = []string{"ordinary", "child"}
 
-// markPlanTaskLeader stamps the plan task behind todoID as a role=leader task, the same fact production records when a
-// leader task is started.
-func markPlanTaskLeader(t *testing.T, s *Service, todoID string) {
+// markPlanTaskChild 将 todoID 对应的计划任务标记为子任务，验证 user_check 豁免对父子任务同样生效。
+func markPlanTaskChild(t *testing.T, s *Service, todoID string) {
 	t.Helper()
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
 	for _, p := range s.tasks.plans {
 		for i := range p.Tasks {
 			if p.Tasks[i].TodoID == todoID {
-				p.Tasks[i].Role = roleLeader
+				p.Tasks[i].Parent = "todo_parent"
 				return
 			}
 		}
@@ -120,8 +119,8 @@ func TestEstimateDueSignalSkipsOwnerUserCheck(t *testing.T) {
 	for _, roleCase := range userCheckRoleCases {
 		t.Run(roleCase, func(t *testing.T) {
 			s, _, todo, brief := startEstimateTask(t, nil, map[string]any{"expect_minutes": 30})
-			if roleCase == roleLeader {
-				markPlanTaskLeader(t, s, todo.ID)
+			if roleCase == "child" {
+				markPlanTaskChild(t, s, todo.ID)
 			}
 			putTodoInOwnerUserCheck(t, s, todo.ID)
 
@@ -143,8 +142,8 @@ func TestBriefClockSkipsOverdueInOwnerUserCheck(t *testing.T) {
 	for _, roleCase := range userCheckRoleCases {
 		t.Run(roleCase, func(t *testing.T) {
 			s, _, todo, brief := startEstimateTask(t, nil, map[string]any{"expect_minutes": 30})
-			if roleCase == roleLeader {
-				markPlanTaskLeader(t, s, todo.ID)
+			if roleCase == "child" {
+				markPlanTaskChild(t, s, todo.ID)
 			}
 			putTodoInOwnerUserCheck(t, s, todo.ID)
 

@@ -93,6 +93,7 @@
   "retry": "再試行",
   "picker_label": "エージェントマスク",
   "picker_manage": "管理",
+  "picker_hint": "説明をもとにタスクに合うマスクを選ぶか、未選択のままデフォルト設定で開始できます。",
   "wearing_mask": "適用中のマスク：{name}",
   "clear_mask": "解除"
 }

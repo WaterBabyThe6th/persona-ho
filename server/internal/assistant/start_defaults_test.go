@@ -765,8 +765,8 @@ func TestStartDefaultsRoleAndLeaderWorkerFacts(t *testing.T) {
 		Supervision: &Supervision{Supervisor: "lead1"},
 		Agents:      []TodoAgent{{MachineID: "server", SessionID: "lead1", Source: sourceLeader, Agent: "claude"}}})
 
-	// A task leader the main conversation hands out: role leader, followed up by the leader conversation.
-	leader := PlanTask{Title: "L", Prompt: "lead the work", Machine: "box", Cwd: "/code/app", Role: roleLeader,
+	// 移除 PlanTask.Role 后，顶层任务与子任务在 start_defaults 事实匹配中统一视为默认 worker 维度，并保持 supervisor 归类准确。
+	leader := PlanTask{Title: "L", Prompt: "lead the work", Machine: "box", Cwd: "/code/app",
 		Permission: "bypassPermissions", DoneWhen: []string{"the worker finishes"}, ExpectMinutes: 30,
 		Supervisor: "lead1", TodoID: "todo_leader2"}
 	putTodo(s, Todo{ID: "todo_leader2", Title: "L", Supervision: &Supervision{Supervisor: "lead1"},
@@ -774,8 +774,8 @@ func TestStartDefaultsRoleAndLeaderWorkerFacts(t *testing.T) {
 	if _, _, err := s.startTaskAgent(ctx, &leader, false); err != nil {
 		t.Fatal(err)
 	}
-	if got.Role != roleLeader || got.Supervisor != dispatchClassLeader {
-		t.Fatalf("the leader task: %+v", got)
+	if got.Role != "worker" || got.Supervisor != dispatchClassLeader {
+		t.Fatalf("the top-level task: %+v", got)
 	}
 
 	// Its worker: the parent todo names the leader task; its supervisor is the leader agent, whose session the ledger
@@ -1163,7 +1163,7 @@ func TestStartDefaultsGoalFromFirstFittingRuleThatNamesIt(t *testing.T) {
 	if d, ok := matchStartDefaults(p, StartFacts{Role: "worker", Readonly: yes}); !ok || d.Goal != GoalFromDoneWhen || d.Effort != "" {
 		t.Fatalf("read-only worker: %+v %v", d, ok)
 	}
-	if d, ok := matchStartDefaults(p, StartFacts{Role: roleLeader}); !ok || d.Goal != GoalOff || d.Effort != "low" {
+	if d, ok := matchStartDefaults(p, StartFacts{Role: "leader"}); !ok || d.Goal != GoalOff || d.Effort != "low" {
 		t.Fatalf("leader: %+v %v", d, ok)
 	}
 	silent := &StartDefaultsPolicy{Rules: []StartDefaultsRule{{Then: StartDefaultsThen{Effort: "max"}}}}

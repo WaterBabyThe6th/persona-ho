@@ -198,9 +198,7 @@ type PlanTask struct {
 	// opened that has no agent yet, such as the todo a Lark topic opened (the lark module's thread_open.go). Checked when the
 	// plan is made and again when it starts; it is not what the apps send back with an edit.
 	ReuseTodo string `json:"reuse_todo,omitempty"`
-	// Role: optional legacy metadata ("worker" or "leader"); all coding Agents have unified delegation capabilities.
-	// Parent: the parent task this task is delegated beneath; hub-owned, never set by a tool call or edit.
-	Role   string `json:"role,omitempty"`
+	// Parent：当前任务挂载的父任务 ID；仅由服务端写入，不接受工具参数或卡片编辑篡改。
 	Parent string `json:"parent,omitempty"`
 	// PartOf and After: the request the task's to-do is a piece of and the pieces of it the to-do waits for
 	// (todo_pieces.go), checked when the plan is made and written on the to-do when the task starts; left out, a task on
@@ -318,8 +316,7 @@ type PlanTask struct {
 	// startedAgent is the kind this start's answer reported, or the explicitly resolved launcher kind when that answer omitted it.
 	// Kept only until the Agent is linked; never serialized.
 	startedAgent string
-	// deferredStart is a Companion session whose real id exists but whose MCP and first prompt wait for the role link.
-	// The original first message is kept only for this start attempt; never serialized.
+	// deferredStart：Companion 会话已拿到真实 ID，等待任务绑定（linkPlanAgent）完成后再挂载 MCP 并发送首条提示词。
 	deferredStart *deferredTaskStart
 	// admissionRelease, once the admission gate passed, releases this start's held machine/direction slot. It is kept
 	// across the whole start (not the session.start RPC alone) and run when the agent is linked or the start failed for

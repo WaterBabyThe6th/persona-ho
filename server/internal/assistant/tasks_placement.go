@@ -874,9 +874,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	deferredImages, _ := params["images"].([]proto.Image)
 	deferredText := deferredTaskPrompt(prompt, params)
 	companionTarget := t.inPane == "" && !t.backendWorkspace() && params["host"] == proto.HostAgy
-	// A role-bearing Companion start must not attach MCP before linkPlanAgent can answer its identity-scoped tools/list.
-	// The real ACP id comes back first; only a Companion that actually answers Starting is activated after the link.
-	if companionTarget && (t.Role == roleLeader || t.Parent != "") && (deferredText != "" || len(deferredImages) > 0) {
+	// 受监管任务在 Companion 启动时必须先完成 linkPlanAgent 绑定，再挂载 MCP 并发送首条提示词，
+	// 确保工具列表按任务作用域准确返回（不区分旧 role，所有顶层与子任务统一走两阶段激活）。
+	if companionTarget && (t.TodoID != "" && t.spawnParentSession == "" || t.Parent != "") && (deferredText != "" || len(deferredImages) > 0) {
 		params["defer_mcp"] = true
 		if id, _ := params["client_msg_id"].(string); id == "" {
 			params["client_msg_id"] = "task-start:" + newStartSessionID() // once-only task-start identity, never mistaken for owner input

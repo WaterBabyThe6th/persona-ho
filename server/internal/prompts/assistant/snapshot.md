@@ -7,7 +7,8 @@
 {{end}}{{end}}{{if .OpenTodosLoaded}}- {{if .TasksKernel}}开放任务{{else}}开放待办{{end}}：共 {{.OpenTodosTotal}} 件（完整列表用 {{$taskList}}）
 {{end -}}
 - 模型档位：{{with .ModelProfile}}{{if .Unreadable}}unavailable (model_profiles_list to retry){{else if .Gone}}{{.ID}}，已被删除（没有 Agent 预设；model_profile_switch 换一个）{{else}}{{ctx (or .Name .ID)}} ({{.ID}}){{with .Tiers}}；Agent 预设（agent_start / task_plan 的 tier）：{{if $.ModelProfile.Lookup}}{{range $i, $t := .}}{{if $i}}、{{end}}{{$t.Name}}{{end}}（各预设的用途和配置没列在这里，挑预设前先用 {{$.ModelProfile.Lookup}} 查）{{else}}{{range $i, $t := .}}{{if $i}}；{{end}}{{$t.Name}} = {{ctx $t.Launcher}} · {{if $t.Model}}{{ctx $t.Model}}{{else}}默认模型{{end}}{{with $t.Effort}} · {{.}}{{end}}{{with $t.Speed}} · {{.}}{{end}}{{with $t.PermissionMode}} · {{.}}{{end}}{{with $t.More}}，另有 {{.}} 个候选{{end}}{{with $t.Aliases}}，旧名 {{range $j, $a := .}}{{if $j}}、{{end}}{{$a}}{{end}}{{end}}{{with $t.Description}}（{{ctx .}}）{{end}}{{end}}{{end}}{{else}}；没有 Agent 预设{{end}}{{end}}{{else}}未设置（model_profiles_list 查看，model_profile_switch 切换）{{end}}{{with .DefaultCodingAgent}}
-- 默认编程 Agent：{{ctx .}}（launcher 留空即走这里）{{end}}
+- 默认编程 Agent：{{ctx .}}（launcher 留空即走这里）{{end}}{{with .AgentMasks}}
+- 可用人格面具（task_plan / agent_start / task_spawn 必填 mask，按 description 挑选；详情用 agent_masks）：{{if $.Omit.AgentMasks}}共 {{$.AgentMasksTotal}} 个，agent_masks 查{{else}}{{range $i, $m := .}}{{if $i}}；{{end}}{{$m.ID}}{{with $m.Name}}（{{ctx .}}{{with $m.Description}}：{{ctx .}}{{end}}）{{else}}{{with $m.Description}}：{{ctx .}}{{end}}{{end}}{{end}}{{if gt $.AgentMasksTotal (len .)}}；共 {{$.AgentMasksTotal}} 个，其余用 agent_masks 查{{end}}{{end}}{{end}}
 - 在线的电脑：{{range $i, $m := .Up}}{{if $i}}、{{end}}{{$m.Name}}（{{$m.ID}}）{{end}}{{with .Down}}；离线：{{range $i, $m := .}}{{if $i}}、{{end}}{{$m.Name}}（{{$m.ID}}）{{end}}{{end}}
 - Agents：需要你 {{len .Needs}} 个，完成未看 {{len .Unread}} 个，工作中 {{len .Working}} 个（详情用 agents_list）
 {{with .Needs}}  - 需要你：{{template "assistant/snapshot_agents" .}}

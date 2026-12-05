@@ -390,7 +390,6 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		Machine       string   `json:"machine"`
 		SessionID     string   `json:"session_id"`
 		Title         string   `json:"title"`
-		Role          string   `json:"role"`
 		DoneWhen      []string `json:"done_when"`
 		ExpectMinutes int      `json:"expect_minutes"`
 	}
@@ -403,10 +402,6 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	}
 	if !s.supervises(ctx, self) && !s.liveSideSupervisor(ctx, self) {
 		return "", fmt.Errorf("only the main conversation and a direction's lead supervise agents: from here, send it without a task")
-	}
-	a.Role = strings.TrimSpace(a.Role)
-	if a.Role != "" && a.Role != "worker" && a.Role != roleLeader {
-		return "", fmt.Errorf(`role %q is not one: "worker" or "leader"`, a.Role)
 	}
 	am, c, err := s.findAgent(ctx, a.Machine, a.SessionID)
 	if err != nil {
@@ -426,21 +421,12 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	}
 	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes",
 		i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes,
-		adoptionOptions{update: true, role: a.Role, contract: &contract})
+		adoptionOptions{update: true, contract: &contract})
 	if err != nil {
 		return "", err
 	}
 	if made {
 		s.taskCard(ctx, self, todo.ID, wakeActive)
-	}
-	if a.Role == roleLeader {
-		entry := s.adoptedTaskEntry(ctx, am.ID, c)
-		note := strings.Join([]string{prompts.RenderTaskHandoff(entry), prompts.RenderTaskLeader(prompts.TaskLeader{Terminal: entry.Terminal()})}, "\n\n")
-		params := map[string]any{"session_id": c.SessionID, "text": note, "client_msg_id": "leader-note:" + todo.ID}
-		if err := s.call(ctx, am.ID, DeviceSessionSendOnce, params, nil); err != nil {
-			return "", fmt.Errorf("task %s has its leader, but delivery of the leader instructions was not confirmed: %w. Retry agent_supervise with the same role", todo.ID, err)
-		}
-		return fmt.Sprintf("%s leads task %s (%q), supervised by %s. Its leader instructions were sent. done_when %s.", agentLabel(c), todo.ID, todo.Title, s.conversationWords(ctx, todo.Supervision.Supervisor), criteriaWords(nil, todo.Supervision)), nil
 	}
 	if !made {
 		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
@@ -495,7 +481,6 @@ func (s *Service) adoptAgentAs(ctx context.Context, self string, am Device, c pr
 
 type adoptionOptions struct {
 	update, quiet bool
-	role          string
 	contract      *taskContract // set by agent_supervise, including when both options were omitted
 }
 
@@ -517,18 +502,6 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 		if err := othersTask(c, t, self); err != nil {
 			return Todo{}, false, err
 		}
-		if opts.role == roleLeader {
-			hasLeaderSource := false
-			for _, a := range t.Agents {
-				if s.canonical(a.MachineID) == s.canonical(am.ID) && a.SessionID == c.SessionID && a.active() && a.Source == sourceLeader {
-					hasLeaderSource = true
-					break
-				}
-			}
-			if !hasLeaderSource {
-				return Todo{}, false, fmt.Errorf("the Agent already works on open task %s as a worker; the leader role is assigned when adopting an Agent on no open task", t.ID)
-			}
-		}
 		if !opts.update {
 			return t, false, nil
 		}
@@ -546,10 +519,6 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 		t.Supervision = &v
 		s.restage(ctx, t.ID, nil) // by its new criteria; a read-only start still holds
 		return t, false, nil
-	}
-	// Adoption does not start the Agent with a read-only constraint.
-	if opts.role == roleLeader && len(doneWhen) == 0 {
-		return Todo{}, false, errors.New("a writable task leader needs done_when with at least one checkable result")
 	}
 	previous, continuing := s.closedTodoOfAgent(am.ID, c.SessionID)
 	// Only an explicit adoption/takeover continues the closed card's brief. A newly titled agent_send task is new work,
@@ -612,8 +581,7 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	}
 	s.restage(ctx, todo.ID, nil)
 	todo.Supervision = &v
-	source, via := (PlanTask{Role: opts.role}).linkSource()
-	if err := s.linkTodoAgentWithSource(ctx, todo.ID, am.ID, c.SessionID, title, c.Cwd, c.Agent, "", source, via); err != nil {
+	if err := s.linkTodoAgentWithSource(ctx, todo.ID, am.ID, c.SessionID, title, c.Cwd, c.Agent, "", "manual", ""); err != nil {
 		if continuing {
 			s.dropContinuation(ctx, todo.ID, rollback, err)
 		} else {

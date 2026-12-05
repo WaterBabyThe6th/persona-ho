@@ -442,45 +442,61 @@ func TestAgentGeneralizationDepthPromptAndMaxDepthCircuitBreaker(t *testing.T) {
 	}
 }
 
-// 5. Backward compatibility with legacy source="leader"/"worker" rows & role="leader"/"worker" tool calls (preserving Via!).
+// 5. 历史数据库中已有的 source="leader"/"worker" 记录保持完全安全读取与多级委派兼容；
+// 同时子 Agent 级联 task_plan 拒绝废弃的 role 参数，agent_supervise 统一无 role 收编。
 func TestAgentGeneralizationLegacyCompatibility(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
 
-	// Legacy leader starts cleanly via role="leader".
-	leader := startTaskLeader(t, s, f)
-	if leader.Agents[0].Source != sourceLeader {
-		t.Fatalf("legacy leader source = %q, want %q", leader.Agents[0].Source, sourceLeader)
+	// 模拟历史库中 source="leader" 的旧任务记录，确认读取、监督、深度计算与继续向下委派完全兼容。
+	legacyTodo, err := s.createTaskTodo(ctx, "Legacy leader todo", "", "conv1", "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Legacy child passing role="leader" beneath a parent MUST preserve Via=leader.ID (linkSource checks Parent first!).
-	res := s.mcpCall(ctx, "box", leader.Agents[0].SessionID, "task_plan",
+	if _, _, err := s.updateSupervision(ctx, legacyTodo.ID, func(v *Supervision) bool {
+		v.Supervisor = "conv1"
+		v.DoneWhen = []string{"legacy done"}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.linkTodoAgentWithSource(ctx, legacyTodo.ID, "box", "legacy-s1", "Legacy Leader", "/code/app", "claude", "", sourceLeader, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.setSessions("box", proto.Session{SessionID: "legacy-s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusIdle})
+
+	if _, a, ok := s.leaderTask(ctx, "box", "legacy-s1"); !ok || a.Source != sourceLeader {
+		t.Fatalf("legacy leader row not readable: ok=%v agent=%+v", ok, a)
+	}
+	// 子 Agent 级联 task_plan 拒绝已废弃的 role 字段。
+	badChild := s.mcpCall(ctx, "box", "legacy-s1", "task_plan",
 		rolelessChildPlanArgs("Legacy child", "Do work", map[string]any{"role": "leader"}), false)
-	if res.IsError {
-		t.Fatalf("legacy role=leader on child task_plan failed: %+v", res)
+	if !badChild.IsError || !strings.Contains(badChild.Content[0].Text, "role") {
+		t.Fatalf("deprecated role on child task_plan should be refused: %+v", badChild)
 	}
-	ref := leaderRef("box", leader.Agents[0].SessionID)
-	waitFor(t, "legacy child link", func() bool {
+	// 去掉 role 后，历史 source="leader" 行的 Agent 仍可平滑委派子任务并保持 Via=legacyTodo.ID。
+	res := s.mcpCall(ctx, "box", "legacy-s1", "task_plan",
+		rolelessChildPlanArgs("Child under legacy", "Do work", nil), false)
+	if res.IsError {
+		t.Fatalf("child task_plan under legacy leader failed: %+v", res)
+	}
+	ref := leaderRef("box", "legacy-s1")
+	waitFor(t, "child under legacy leader link", func() bool {
 		children := todosOpenedBy(s, ref)
 		return len(children) == 1 && len(children[0].Agents) == 1
 	})
 	child := todosOpenedBy(s, ref)[0]
-	if child.Agents[0].Source != sourceWorker || child.Agents[0].Via != leader.ID {
-		t.Fatalf("child with legacy role=leader lost parent Via: %+v", child.Agents[0])
+	if child.Agents[0].Source != sourceWorker || child.Agents[0].Via != legacyTodo.ID {
+		t.Fatalf("child under legacy leader lost parent Via: %+v", child.Agents[0])
 	}
 
-	// agent_supervise accepts omitted, "worker", and "leader", rejecting unknown garbage.
+	// agent_supervise 无需 role 参数，直接以 manual 绑定。
 	f.setSessions("box", proto.Session{SessionID: "manual-1", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle})
-	bad := s.mcpCall(ctx, "server", "conv1", "agent_supervise", mustJSON(map[string]any{
-		"machine": "box", "session_id": "manual-1", "role": "boss",
+	okAdopt := s.mcpCall(ctx, "server", "conv1", "agent_supervise", mustJSON(map[string]any{
+		"machine": "box", "session_id": "manual-1", "title": "Manual check",
 	}), true)
-	if !bad.IsError || !strings.Contains(bad.Content[0].Text, "role") {
-		t.Fatalf("agent_supervise unknown role should fail: %+v", bad)
-	}
-	okWorker := s.mcpCall(ctx, "server", "conv1", "agent_supervise", mustJSON(map[string]any{
-		"machine": "box", "session_id": "manual-1", "role": "worker", "title": "Manual check",
-	}), true)
-	if okWorker.IsError {
-		t.Fatalf("agent_supervise role=worker should succeed: %+v", okWorker)
+	if okAdopt.IsError {
+		t.Fatalf("agent_supervise without role should succeed: %+v", okAdopt)
 	}
 }
 

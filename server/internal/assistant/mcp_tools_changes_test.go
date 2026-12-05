@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -65,20 +64,13 @@ func TestLeaderContinuationUsesNewPlanRole(t *testing.T) {
 			}
 			e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/box/agent01", "")
 			e.stoppedAgent01()
-			var args struct {
-				Tasks []map[string]any `json:"tasks"`
-			}
-			if err := json.Unmarshal(continuesArgs(todo.ID), &args); err != nil {
-				t.Fatal(err)
-			}
-			args.Tasks[0]["role"] = roleLeader
-			raw, _ := json.Marshal(args)
+			raw := continuesArgs(todo.ID)
 			if _, err := e.s.toolTaskPlan(ctx, "m1", raw); err != nil {
 				t.Fatal(err)
 			}
 			old := newAgentOn(t, e, todo.ID)
-			if old.ReleasedAt == nil || old.Source == sourceLeader {
-				t.Fatalf("old worker: %+v", old)
+			if old.ReleasedAt == nil {
+				t.Fatalf("old agent not released: %+v", old)
 			}
 			var fresh TodoAgent
 			for _, agent := range todoNow(e.s, todo.ID).Agents {
@@ -86,8 +78,8 @@ func TestLeaderContinuationUsesNewPlanRole(t *testing.T) {
 					fresh = agent
 				}
 			}
-			if fresh.Source != sourceLeader || todoCount(e.s) != 1 {
-				t.Fatalf("continued leader: %+v", fresh)
+			if fresh.SessionID == "" || todoCount(e.s) != 1 {
+				t.Fatalf("continued agent: %+v", fresh)
 			}
 			check := func(s *Service) {
 				t.Helper()
@@ -136,7 +128,7 @@ func TestLeaderWatchRegisteredBeforeLink(t *testing.T) {
 	defer cancel()
 	result := make(chan map[string]any, 1)
 	go func() { result <- s.sessionMCPToolsSince(watchCtx, "box", "leader", false, false, cursor) }()
-	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID, Role: roleLeader}, "box", "leader", false); err != nil {
+	if err := s.linkPlanAgent(ctx, PlanTask{TodoID: todo.ID}, "box", "leader", false); err != nil {
 		t.Fatal(err)
 	}
 	got := <-result

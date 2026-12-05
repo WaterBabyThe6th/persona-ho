@@ -52,7 +52,7 @@ func TestContinuationReplacementKeepsItsTaskTools(t *testing.T) {
 
 	// A read-only Codex task leader notes a decision on its to-do.
 	first := readonlyTestTask("bypassPermissions")
-	first.Launcher, first.Goal, first.ExpectMinutes, first.Role = "codex", "Find and fix the failure", 10, roleLeader
+	first.Launcher, first.Goal, first.ExpectMinutes = "codex", "Find and fix the failure", 10
 	if _, err := e.s.toolTaskPlan(ctx, "m1", readonlyTaskArgs(t, first)); err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +61,8 @@ func TestContinuationReplacementKeepsItsTaskTools(t *testing.T) {
 	old := todoNow(e.s, id).Agents[0].SessionID
 	e.sessions("box", proto.Session{SessionID: old, Agent: "codex", Launcher: "codex", Cwd: "/code/app", Status: proto.StatusWorking})
 	answered("the first Agent's decision", call(e.s, old, "todo_decision_add", decision))
-	if _, a, ok := e.s.leaderTask(ctx, "box", old); !ok || a.Source != sourceLeader {
-		t.Fatalf("the first Agent does not lead its task: %+v", a)
+	if _, a, ok := e.s.leaderTask(ctx, "box", old); !ok || a.Source != "manual" {
+		t.Fatalf("the first Agent is not active on its task: %+v", a)
 	}
 
 	// The main conversation continues it, writable, with the replacement leading the task in its place.
@@ -80,7 +80,7 @@ func TestContinuationReplacementKeepsItsTaskTools(t *testing.T) {
 	waitFor(t, "the replacement on the same to-do", func() bool { return len(todoNow(e.s, id).Agents) == 2 })
 	cur := todoNow(e.s, id)
 	replacement := cur.Agents[1]
-	if replacement.SessionID == old || replacement.Source != sourceLeader || cur.Agents[0].ReleasedAt == nil || todoCount(e.s) != 1 {
+	if replacement.SessionID == old || replacement.Source != "manual" || cur.Agents[0].ReleasedAt == nil || todoCount(e.s) != 1 {
 		t.Fatalf("the continuation's Agents: %+v", cur.Agents)
 	}
 	e.sessions("box", proto.Session{SessionID: old, Agent: "codex", Launcher: "codex", Cwd: "/code/app", Status: proto.StatusIdle},

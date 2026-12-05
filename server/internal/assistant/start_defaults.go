@@ -92,7 +92,8 @@ const (
 )
 
 // The task roles a rule can name.
-var startDefaultsRoles = []string{"worker", roleLeader}
+// startDefaultsRoles 保留用于兼容已存储的 start_defaults 策略规则与 preview 接口。
+var startDefaultsRoles = []string{"worker", "leader"}
 
 // StartDefaultsPolicy is the stored policy (Settings.StartDefaults). ExpiresAt is optional for the owner's own write;
 // one an extension writes must expire within startDefaultsMaxExpiry. An expired policy is no policy.
@@ -500,19 +501,10 @@ func (s *Service) taskDirectionOf(ctx context.Context, t *PlanTask) string {
 	return s.taskSupervisorOf(t)
 }
 
-// roleOf is the task's role as a fact: roleLeader for a task leader, else worker.
-func roleOf(t *PlanTask) string {
-	if t.Role == roleLeader {
-		return roleLeader
-	}
-	return "worker"
-}
-
-// taskStartDefaults is the policy's defaults for task t's start, false when none applies. It is asked once per start
-// try, before anything is resolved, with only the kind of work.
+// taskStartDefaults 返回命中当前任务启动条件的策略默认值；无 role 字段后按统一默认任务维度匹配旧策略。
 func (s *Service) taskStartDefaults(ctx context.Context, t *PlanTask) (StartDefaults, bool) {
 	d, ok, err := s.startDefaults(ctx, StartFacts{
-		Machine: t.Machine, Role: roleOf(t), Readonly: t.Readonly,
+		Machine: t.Machine, Role: "worker", Readonly: t.Readonly,
 		Supervisor: s.taskSupervisorClass(ctx, t), DoneWhen: len(t.DoneWhen),
 	})
 	if err != nil {

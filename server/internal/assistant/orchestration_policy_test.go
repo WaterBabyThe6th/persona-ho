@@ -472,7 +472,6 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				Prompt:   "Check review comments on " + link,
 				Machine:  "box",
 				Cwd:      "/code/app",
-				Role:     "worker",
 				DoneWhen: []string{"comments addressed"},
 			}}
 			warnings, dupErr := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, policy == orchestrationModelLed)
@@ -758,10 +757,10 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 		if err := s.sendTaskAllowed(ctx, "other-chat", am, sess, sendTask{Title: "Take over"}, "Do my work"); err == nil {
 			t.Fatal("A4 violated: another conversation hijacked supervised agent")
 		}
-		// Task leader cannot plan another leader.
-		leaderTask := PlanTask{Role: roleLeader}
-		if err := leaderTask.checkRole(true); err == nil {
-			t.Fatal("A4 violated: task leader allowed to plan leader role")
+		// 子 Agent 级联 task_plan 不再接受废弃的 role 字段。
+		scope := &leaderScope{task: todo, agent: ag}
+		if _, err := scope.workerTasks(json.RawMessage(`{"tasks":[{"title":"x","prompt":"y","role":"leader","readonly":true,"goal":"g"}]}`)); err == nil {
+			t.Fatal("A4 violated: agent task_plan accepted deprecated role field")
 		}
 	})
 

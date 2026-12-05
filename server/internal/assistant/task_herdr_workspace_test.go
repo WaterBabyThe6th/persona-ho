@@ -257,7 +257,7 @@ func TestNonTaskAndUnsupportedHostKeepTheirPlacement(t *testing.T) {
 			task := PlanTask{Title: "Inspect only", Prompt: "read the project", Machine: "box", Cwd: "/code/app",
 				Readonly: true, Permission: "plan", Launcher: tc.launcher}
 			if tc.leader {
-				task.Role = roleLeader
+				task.TodoID = "todo_paseo_1"
 			}
 			if _, _, err := s.startTaskAgent(context.Background(), &task, false); err != nil {
 				t.Fatal(err)

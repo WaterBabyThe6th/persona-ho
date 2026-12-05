@@ -38,8 +38,10 @@ func bigSnapshot(now time.Time) prompts.Snapshot {
 	}
 	return prompts.Snapshot{
 		Now: now, Zone: "Asia/Shanghai",
-		Machines: []prompts.SnapshotMachine{{Name: "the hub machine", ID: "hub-1", Online: true}},
-		Needs:    agents(6, "hub-1"), Unread: agents(6, "build-1"), Awaiting: agents(4, "build-1"),
+		AgentMasks:      []prompts.SnapshotAgentMask{{ID: "backend-go", Name: "Go 后端", Description: "负责 Go 服务端实现与单测"}},
+		AgentMasksTotal: 1,
+		Machines:        []prompts.SnapshotMachine{{Name: "the hub machine", ID: "hub-1", Online: true}},
+		Needs:           agents(6, "hub-1"), Unread: agents(6, "build-1"), Awaiting: agents(4, "build-1"),
 		Waiting: agents(6, "build-2"), Done: agents(20, "build-3"), Muted: agents(4, "build-4"),
 		Working:  agents(12, "hub-1"),
 		Chats:    &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "发布群", Unread: 3, Preview: line[:40*3]}}, Other: []prompts.SnapshotChat{{Name: "运维群", Unread: 9}}},

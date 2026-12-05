@@ -29,18 +29,6 @@ type (
 	BatchID string
 )
 
-// PlacementTaskRole is the closed role enum exposed on PlacementPendingTask.
-type PlacementTaskRole string
-
-const (
-	PlacementTaskRoleWorker PlacementTaskRole = "worker"
-	PlacementTaskRoleLeader PlacementTaskRole = "leader"
-)
-
-func (r PlacementTaskRole) Valid() bool {
-	return r == PlacementTaskRoleWorker || r == PlacementTaskRoleLeader
-}
-
 // MachineResourceState is the closed reachability state enum exposed on MachineResourceSummary.
 type MachineResourceState string
 
@@ -77,7 +65,6 @@ type PlacementPendingTask struct {
 	PlanID               PlanID                `json:"plan_id"`
 	TodoID               wireids.TodoID        `json:"todo_id"`
 	Version              int                   `json:"version"`
-	Role                 PlacementTaskRole     `json:"role"`
 	Readonly             bool                  `json:"readonly"`
 	Launcher             string                `json:"launcher,omitempty"`
 	Tier                 string                `json:"tier,omitempty"`

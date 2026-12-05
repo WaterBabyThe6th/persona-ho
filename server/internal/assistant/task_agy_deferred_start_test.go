@@ -32,7 +32,7 @@ func planAgyLeader(t *testing.T, s *Service) {
 	var input struct {
 		Tasks []map[string]any `json:"tasks"`
 	}
-	if err := json.Unmarshal(leaderPlanArgs(roleLeader), &input); err != nil {
+	if err := json.Unmarshal(leaderPlanArgs(""), &input); err != nil {
 		t.Fatal(err)
 	}
 	input.Tasks[0]["launcher"] = "agy"
@@ -135,17 +135,16 @@ func TestAgyDeferredStartLinksLeaderAndWorkerBeforeTheirFirstPrompt(t *testing.T
 		t.Fatalf("the worker did not use the deferred Companion start: %+v", starts)
 	}
 	workerTools := leaderToolNames(s.sessionMCPTools(context.Background(), "box", workerSession, false, false))
-	if !slices.Contains(workerTools, "report_to_supervisor") || slices.Contains(workerTools, "task_plan") || slices.Contains(workerTools, "task_review") {
-		t.Fatalf("worker tool isolation failed: %v", workerTools)
+	if !slices.Contains(workerTools, "report_to_supervisor") || !slices.Contains(workerTools, "task_plan") || !slices.Contains(workerTools, "task_review") || slices.Contains(workerTools, "machines_list") {
+		t.Fatalf("child agent tool surface unexpected: %v", workerTools)
 	}
-	for _, name := range []string{"task_plan", "task_review"} {
-		args := workerArgs(nil)
-		if name == "task_review" {
-			args, _ = json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": "accepted"})
-		}
-		if res := s.mcpCall(context.Background(), "box", workerSession, name, args, false); !res.IsError {
-			t.Fatalf("a worker called %s: %+v", name, res)
-		}
+	// 子 Agent 具备通用委派能力，但严禁评审自身任务或访问主会话专属工具。
+	selfReview, _ := json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": "accepted"})
+	if res := s.mcpCall(context.Background(), "box", workerSession, "task_review", selfReview, false); !res.IsError {
+		t.Fatalf("a child agent reviewed its own task: %+v", res)
+	}
+	if res := s.mcpCall(context.Background(), "box", workerSession, "machines_list", json.RawMessage(`{}`), false); !res.IsError {
+		t.Fatalf("a child agent called machines_list: %+v", res)
 	}
 	if res := s.agentTool(context.Background(), "box", workerSession, "report_to_supervisor", json.RawMessage(`{"kind":"progress","text":"Working."}`)); res.IsError {
 		t.Fatalf("the worker could not report with its real session identity: %+v", res)
@@ -266,7 +265,7 @@ func planAgyLeaderWith(t *testing.T, s *Service, mutate func(map[string]any)) {
 	var input struct {
 		Tasks []map[string]any `json:"tasks"`
 	}
-	if err := json.Unmarshal(leaderPlanArgs(roleLeader), &input); err != nil {
+	if err := json.Unmarshal(leaderPlanArgs(""), &input); err != nil {
 		t.Fatal(err)
 	}
 	input.Tasks[0]["launcher"] = "agy"
@@ -367,24 +366,18 @@ func TestAgyDeferredStartReadonlyAndExplicitHostLeadersKeepRoleAndBoundaries(t *
 				t.Fatalf("read-only agy worker did not use deferred Companion start: %+v", starts)
 			}
 			workerTools := leaderToolNames(s.sessionMCPTools(context.Background(), "box", workerSession, false, false))
-			if !slices.Contains(workerTools, "report_to_supervisor") || !slices.Contains(workerTools, "task_spawn") {
-				t.Fatalf("worker catalog missing supervision tools: %v", workerTools)
+			if !slices.Contains(workerTools, "report_to_supervisor") || !slices.Contains(workerTools, "task_spawn") || !slices.Contains(workerTools, "task_plan") || !slices.Contains(workerTools, "task_review") {
+				t.Fatalf("child agent catalog missing supervision tools: %v", workerTools)
 			}
-			for _, forbidden := range []string{"task_plan", "task_review", "machines_list"} {
-				if slices.Contains(workerTools, forbidden) {
-					t.Fatalf("worker catalog exposed forbidden tool %s: %v", forbidden, workerTools)
-				}
+			if slices.Contains(workerTools, "machines_list") {
+				t.Fatalf("child agent catalog exposed forbidden tool machines_list: %v", workerTools)
 			}
-			for _, forbidden := range []string{"task_plan", "task_review", "machines_list"} {
-				args := json.RawMessage(`{}`)
-				if forbidden == "task_plan" {
-					args = workerArgs(nil)
-				} else if forbidden == "task_review" {
-					args, _ = json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": "accepted"})
-				}
-				if res := s.mcpCall(context.Background(), "box", workerSession, forbidden, args, false); !res.IsError {
-					t.Fatalf("worker unexpectedly called %s: %+v", forbidden, res)
-				}
+			selfReview, _ := json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": "accepted"})
+			if res := s.mcpCall(context.Background(), "box", workerSession, "task_review", selfReview, false); !res.IsError {
+				t.Fatalf("child agent unexpectedly reviewed its own task: %+v", res)
+			}
+			if res := s.mcpCall(context.Background(), "box", workerSession, "machines_list", json.RawMessage(`{}`), false); !res.IsError {
+				t.Fatalf("child agent unexpectedly called machines_list: %+v", res)
 			}
 		})
 	}
@@ -423,10 +416,10 @@ func TestAgyDeferredStartPreservesTaskInstructionsAndAttachments(t *testing.T) {
 	}
 	rawPrompt, _ := starts[0]["prompt"].(string)
 	instructions, _ := starts[0]["task_instructions"].(string)
-	if instructions == "" || !strings.Contains(instructions, "you are the leader") {
-		t.Fatalf("expected leader instructions in task_instructions, got %q", instructions)
+	if instructions == "" || !strings.Contains(instructions, "agent hierarchy depth=1/8") {
+		t.Fatalf("expected hierarchy instructions in task_instructions, got %q", instructions)
 	}
-	if strings.Contains(rawPrompt, "you are the leader") {
+	if strings.Contains(rawPrompt, "agent hierarchy depth=1/8") {
 		t.Fatalf("expected modern node to separate task_instructions from prompt: %q", rawPrompt)
 	}
 

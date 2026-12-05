@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -456,8 +458,18 @@ func TestAgentMaskLaunchPaths(t *testing.T) {
 		}
 		fLead.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}}
 		if _, err := sLead.createAgentMask(ctx, db.AgentMask{
+			ID:           "lead-mask",
+			Name:         "Lead Mask",
+			Description:  "Coordinate multi-step tasks.",
+			Launcher:     "claude",
+			SystemPrompt: "Coordinate cleanly.",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sLead.createAgentMask(ctx, db.AgentMask{
 			ID:           "worker-mask",
 			Name:         "Worker Mask",
+			Description:  "Implement one small slice.",
 			Launcher:     "codex",
 			Model:        "gpt-5",
 			Effort:       "medium",
@@ -465,10 +477,14 @@ func TestAgentMaskLaunchPaths(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		leadTodo := startTaskLeader(t, sLead, fLead)
+		if _, err := sLead.toolTaskPlan(ctx, "conv1", json.RawMessage(`{"tasks":[{"title":"Coordinate slice","prompt":"Coordinate child work","readonly":false,"user_requested":true,"why":"Top-level task with mask","done_when":["child finishes"],"machine":"box","cwd":"/code/app","mask":"lead-mask"}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "top-level task agent linked", func() bool { return len(onlyTodo(sLead).Agents) == 1 })
+		leadTodo := onlyTodo(sLead)
 		leadSess := leadTodo.Agents[0].SessionID
 		beforeLeadStarts := len(startsOf(fLead))
-		res := sLead.mcpCall(ctx, "box", leadSess, "task_plan", json.RawMessage(`{"tasks":[{"title":"Worker slice","prompt":"Implement helper","role":"worker","readonly":false,"done_when":["unit test passes"],"mask":"worker-mask"}]}`), false)
+		res := sLead.mcpCall(ctx, "box", leadSess, "task_plan", json.RawMessage(`{"tasks":[{"title":"Worker slice","prompt":"Implement helper","readonly":false,"done_when":["unit test passes"],"mask":"worker-mask"}]}`), false)
 		if res.IsError {
 			t.Fatalf("leader task_plan with mask failed: %+v", res.Content)
 		}
@@ -599,4 +615,187 @@ func TestAgentMasksMCPToolAndSessionDecoration(t *testing.T) {
 	if decoded.MaskID() != "researcher" || decoded.MaskName() != "Researcher" {
 		t.Fatalf("unmarshaled session mask = (%q, %q)", decoded.MaskID(), decoded.MaskName())
 	}
+}
+
+// 全面验证「有面具时强制指派 + 自愈提示」与「零面具实例平滑降级放行」全链路行为（含动态快照直出）。
+func TestAgentMasksRequiredWhenConfiguredAndZeroMaskFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("zero_masks_graceful_fallback", func(t *testing.T) {
+		// 1. 零面具实例下，task_plan、子 Agent 级联 task_plan、agent_start、AgentStartParams、task_spawn 均平滑放行。
+		s, f := newQuietService(t)
+		f.devices = []Device{
+			{ID: "server", Name: "Server", Home: "/home/s", Online: true, Reachable: true, TaskInstructions: true},
+			{ID: "box", Name: "Box", Home: "/home/b", Online: true, Reachable: true, TaskInstructions: true},
+		}
+		f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
+
+		// 动态快照在 0 masks 时不输出人格面具行。
+		if masks, total := s.snapshotAgentMasks(ctx); len(masks) != 0 || total != 0 {
+			t.Fatalf("0 masks snapshotAgentMasks = (%+v, %d), want empty", masks, total)
+		}
+
+		// task_plan 省略 mask 放行。
+		res := s.mcpCall(ctx, "server", "conv1", "task_plan", json.RawMessage(`{"tasks":[{"title":"零面具任务","prompt":"直接执行","machine":"box","cwd":"/code/app","readonly":false,"done_when":["执行完成"],"user_requested":true,"why":"验证零面具降级"}]}`), true)
+		if res.IsError {
+			t.Fatalf("0 masks task_plan should succeed: %+v", res.Content)
+		}
+		waitFor(t, "0 masks top-level agent linked", func() bool { return len(onlyTodo(s).Agents) == 1 })
+		parent := onlyTodo(s)
+		parentSess := parent.Agents[0].SessionID
+		f.setSessions("box", proto.Session{SessionID: parentSess, MachineID: "box", Cwd: "/code/app", Launcher: "claude", Agent: "claude", Status: proto.StatusIdle})
+
+		// 子 Agent 级联 task_plan 省略 mask 放行。
+		childRes := s.mcpCall(ctx, "box", parentSess, "task_plan", json.RawMessage(`{"tasks":[{"title":"零面具子任务","prompt":"检查配置","readonly":true,"goal":"确认无报错"}]}`), false)
+		if childRes.IsError {
+			t.Fatalf("0 masks child task_plan should succeed: %+v", childRes.Content)
+		}
+
+		// task_spawn 省略 mask 放行。
+		spawnRes := s.mcpCall(ctx, "box", parentSess, "task_spawn", json.RawMessage(`{"title":"零面具助手","prompt":"补充核对"}`), false)
+		if spawnRes.IsError {
+			t.Fatalf("0 masks task_spawn should succeed: %+v", spawnRes.Content)
+		}
+
+		// agent_start 省略 mask 放行（只验证不因缺 mask 失败，到达后续审批/启动流程）。
+		startRes := s.mcpCall(ctx, "server", "conv1", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"检查环境"}`), true)
+		if startRes.IsError && strings.Contains(startRes.Content[0].Text, "mask") {
+			t.Fatalf("0 masks agent_start unexpectedly rejected for mask: %+v", startRes.Content)
+		}
+
+		// 0 masks 实例中传了不存在的 mask，返回带“可留空走默认”的自愈提示。
+		badRes := s.mcpCall(ctx, "server", "conv1", "task_plan", json.RawMessage(`{"tasks":[{"title":"误传面具","prompt":"测试","machine":"box","cwd":"/code/app","readonly":true,"goal":"测试","user_requested":true,"why":"测试","mask":"nonexistent"}]}`), true)
+		if !badRes.IsError || !strings.Contains(badRes.Content[0].Text, "no agent masks are configured") {
+			t.Fatalf("0 masks unknown mask error = %+v, want hint about no masks configured", badRes.Content)
+		}
+	})
+
+	t.Run("configured_masks_enforce_and_self_heal", func(t *testing.T) {
+		s, f := newQuietService(t)
+		f.devices = []Device{
+			{ID: "server", Name: "Server", Home: "/home/s", Online: true, Reachable: true, TaskInstructions: true},
+			{ID: "box", Name: "Box", Home: "/home/b", Online: true, Reachable: true, TaskInstructions: true},
+		}
+		f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}}
+
+		// 配置两个带有清晰 description 的人格面具。
+		if _, err := s.createAgentMask(ctx, db.AgentMask{
+			ID:           "backend-go",
+			Name:         "Go 后端工程师",
+			Description:  "负责 Go 服务端架构实现、单测与边界守卫",
+			Launcher:     "claude",
+			Model:        "claude-sonnet-4",
+			SystemPrompt: "专注服务端代码质量。",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.createAgentMask(ctx, db.AgentMask{
+			ID:           "qa-verifier",
+			Name:         "独立 QA 审计员",
+			Description:  "只读代码审计、回归验证与质量把关",
+			Launcher:     "codex",
+			Readonly:     true,
+			SystemPrompt: "严格只读检查。",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 动态快照轻量直出可用面具与 description。
+		snapMasks, total := s.snapshotAgentMasks(ctx)
+		if total != 2 || len(snapMasks) != 2 {
+			t.Fatalf("snapshotAgentMasks = (%+v, %d), want 2", snapMasks, total)
+		}
+		renderedSnap := prompts.RenderSnapshot(prompts.Snapshot{
+			Now:             time.Now(),
+			Zone:            "UTC",
+			AgentMasks:      snapMasks,
+			AgentMasksTotal: total,
+		})
+		for _, want := range []string{"可用人格面具", "backend-go", "负责 Go 服务端架构实现", "qa-verifier", "只读代码审计"} {
+			if !strings.Contains(renderedSnap, want) {
+				t.Fatalf("rendered snapshot missing %q:\n%s", want, renderedSnap)
+			}
+		}
+
+		// 2. 主对话 task_plan 漏传 mask -> 强拦截并返回带可用面具列表的自愈提示，且无任何副作用。
+		missingPlan := s.mcpCall(ctx, "server", "conv1", "task_plan", json.RawMessage(`{"tasks":[{"title":"漏传面具","prompt":"写接口","machine":"box","cwd":"/code/app","readonly":false,"done_when":["单测通过"],"user_requested":true,"why":"测试"}]}`), true)
+		if !missingPlan.IsError {
+			t.Fatal("expected task_plan without mask to fail when masks exist")
+		}
+		for _, want := range []string{"mask is required", "description", "backend-go", "Go 后端工程师", "负责 Go 服务端架构实现", "qa-verifier", "独立 QA 审计员"} {
+			if !strings.Contains(missingPlan.Content[0].Text, want) {
+				t.Fatalf("missing-mask error lacks %q: %s", want, missingPlan.Content[0].Text)
+			}
+		}
+		if todoCount(s) != 0 || len(f.started()) != 0 {
+			t.Fatalf("refused task_plan left side effects: todos=%d starts=%d", todoCount(s), len(f.started()))
+		}
+
+		// 3. 主对话 task_plan 传错未知 mask -> 拦截并返回带可用面具列表的自愈提示。
+		wrongPlan := s.mcpCall(ctx, "server", "conv1", "task_plan", json.RawMessage(`{"tasks":[{"title":"传错面具","prompt":"写接口","machine":"box","cwd":"/code/app","readonly":false,"done_when":["单测通过"],"user_requested":true,"why":"测试","mask":"ghost-mask"}]}`), true)
+		if !wrongPlan.IsError || !strings.Contains(wrongPlan.Content[0].Text, `unknown agent mask "ghost-mask"`) || !strings.Contains(wrongPlan.Content[0].Text, "backend-go") {
+			t.Fatalf("unknown-mask error missing self-heal list: %+v", wrongPlan.Content)
+		}
+
+		// 4. 主对话 task_plan 正确指派 backend-go -> 成功启动并绑定面具。
+		okPlan := s.mcpCall(ctx, "server", "conv1", "task_plan", json.RawMessage(`{"tasks":[{"title":"服务端改造","prompt":"实现功能","machine":"box","cwd":"/code/app","readonly":false,"done_when":["单测通过"],"user_requested":true,"why":"测试","mask":"backend-go"}]}`), true)
+		if okPlan.IsError {
+			t.Fatalf("task_plan with valid mask failed: %+v", okPlan.Content)
+		}
+		waitFor(t, "masked top-level agent linked", func() bool { return len(onlyTodo(s).Agents) == 1 })
+		parent := onlyTodo(s)
+		parentSess := parent.Agents[0].SessionID
+		f.setSessions("box", proto.Session{SessionID: parentSess, MachineID: "box", Cwd: "/code/app", Launcher: "claude", Agent: "claude", PermissionMode: "bypassPermissions", Status: proto.StatusIdle})
+
+		// 5. 子 Agent 级联 task_plan 漏传 mask -> 拒绝并附可用面具自愈清单；传入 qa-verifier -> 通过并自动只读。
+		missingChild := s.mcpCall(ctx, "box", parentSess, "task_plan", json.RawMessage(`{"tasks":[{"title":"子审计","prompt":"做审计","readonly":true,"goal":"输出结论"}]}`), false)
+		if !missingChild.IsError || !strings.Contains(missingChild.Content[0].Text, "mask is required") || !strings.Contains(missingChild.Content[0].Text, "qa-verifier") {
+			t.Fatalf("child task_plan missing-mask error = %+v", missingChild.Content)
+		}
+		okChild := s.mcpCall(ctx, "box", parentSess, "task_plan", json.RawMessage(`{"tasks":[{"title":"子审计","prompt":"做审计","readonly":true,"goal":"输出结论","mask":"qa-verifier"}]}`), false)
+		if okChild.IsError {
+			t.Fatalf("child task_plan with qa-verifier failed: %+v", okChild.Content)
+		}
+
+		// 6. agent_start 漏传 / 传错 mask -> 拒绝并附可用面具自愈清单。
+		missingStart := s.mcpCall(ctx, "server", "conv1", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"临时查日志"}`), true)
+		if !missingStart.IsError || !strings.Contains(missingStart.Content[0].Text, "mask is required") || !strings.Contains(missingStart.Content[0].Text, "backend-go") {
+			t.Fatalf("agent_start missing-mask error = %+v", missingStart.Content)
+		}
+		wrongStart := s.mcpCall(ctx, "server", "conv1", "agent_start", json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"临时查日志","mask":"no-such"}`), true)
+		if !wrongStart.IsError || !strings.Contains(wrongStart.Content[0].Text, `unknown agent mask "no-such"`) || !strings.Contains(wrongStart.Content[0].Text, "qa-verifier") {
+			t.Fatalf("agent_start unknown-mask error = %+v", wrongStart.Content)
+		}
+
+		// 7. task_spawn 漏传 / 传错 mask -> 拒绝并附可用面具自愈清单；正确传入 mask -> 成功。
+		missingSpawn := s.mcpCall(ctx, "box", parentSess, "task_spawn", json.RawMessage(`{"title":"辅助检查","prompt":"核对边界"}`), false)
+		if !missingSpawn.IsError || !strings.Contains(missingSpawn.Content[0].Text, "mask is required") || !strings.Contains(missingSpawn.Content[0].Text, "qa-verifier") {
+			t.Fatalf("task_spawn missing-mask error = %+v", missingSpawn.Content)
+		}
+		okSpawn := s.mcpCall(ctx, "box", parentSess, "task_spawn", json.RawMessage(`{"title":"辅助检查","prompt":"核对边界","mask":"qa-verifier"}`), false)
+		if okSpawn.IsError {
+			t.Fatalf("task_spawn with qa-verifier failed: %+v", okSpawn.Content)
+		}
+
+		// 8. 人类 GUI 入口 AgentStartParams（POST /api/v1/sessions）省略 mask 保持放行不阻断快捷启动；
+		// 但传错未知 mask 仍返回带可用面具列表的自愈错误。
+		if _, err := s.AgentStartParams(ctx, AgentStartParams{
+			MachineID: "box",
+			Params:    map[string]any{"cwd": "/code/app", "prompt": "人类快捷启动"},
+		}); err != nil {
+			t.Fatalf("AgentStartParams omitting mask should remain optional for human GUI starts: %v", err)
+		}
+		if _, err := s.AgentStartParams(ctx, AgentStartParams{
+			MachineID: "box",
+			Params:    map[string]any{"cwd": "/code/app", "mask": "bad-gui-mask"},
+		}); err == nil || !strings.Contains(err.Error(), "backend-go") || !strings.Contains(err.Error(), "qa-verifier") {
+			t.Fatalf("AgentStartParams unknown mask should return self-heal list, got: %v", err)
+		}
+
+		// 9. agent_masks op=get 未知 ID 也返回自愈清单。
+		badGet := s.mcpCall(ctx, "box", parentSess, "agent_masks", json.RawMessage(`{"op":"get","id":"missing-id"}`), false)
+		if !badGet.IsError || !strings.Contains(badGet.Content[0].Text, "backend-go") {
+			t.Fatalf("agent_masks get unknown should list available masks: %+v", badGet.Content)
+		}
+	})
 }
